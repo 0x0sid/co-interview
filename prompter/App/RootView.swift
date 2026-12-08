@@ -84,6 +84,13 @@ struct RootView: View {
                                        cachedPremium: settings.premiumCachedActive, cachedAt: settings.premiumCachedAt)
             }
             await access.bootstrap(backendURL: ProviderConfiguration.installationBackendURL())
+            // Creator referrals (InfluTo): after RevenueCat is configured and on the installation's
+            // customer id. Does nothing in a build without an InfluTo key. Not awaited: launch does
+            // not wait for it.
+            if !isUnitTestHost {
+                let appUserID = entitlements.currentAppUserID
+                Task { await CreatorReferral.shared.start(appUserID: appUserID) }
+            }
             // The languages the on-device transcriber supports, for "System language" and the picker.
             // Not in the unit-test host: querying the recognizer at launch competes with the tests'
             // main-actor timing, and tests pass the supported list explicitly.

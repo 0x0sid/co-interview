@@ -12,3 +12,7 @@ COPILOT_DEV_BACKEND_HOST = your-subdomain.ngrok-free.app
 // The Neverblank project's RevenueCat **Test Store** public key (test_…), for Debug builds only.
 // Debug.xcconfig includes this file. Release never does: it uses Release.xcconfig (App Store key).
 REVENUECAT_API_KEY =
+
+// InfluTo creator-referral API key (it_…), from the InfluTo dashboard. Leave the placeholder until
+// the key exists: a placeholder or empty value keeps creator referrals switched off.
+INFLUTO_API_KEY = it_REPLACE_ME

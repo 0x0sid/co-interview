@@ -24,6 +24,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CopilotBackendURL</key>
 	<string>https://$(NEVERBLANK_BACKEND_HOST)</string>
+	<key>InfluToKey</key>
+	<string>$(INFLUTO_API_KEY)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSRequiresIPhoneOS</key>

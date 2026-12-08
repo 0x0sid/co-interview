@@ -30,7 +30,11 @@ struct PrompterApp: App {
         _entitlements = State(initialValue: entitlements)
         _access = State(initialValue: AccessController(
             entitlementActive: { entitlements.hasActivePro },
-            identify: { await entitlements.identify(appUserID: $0) },
+            identify: {
+                await entitlements.identify(appUserID: $0)
+                // The creator-referral record follows RevenueCat onto the same customer id.
+                await CreatorReferral.shared.identify($0)
+            },
             currentAppUserID: { entitlements.currentAppUserID }
         ))
     }

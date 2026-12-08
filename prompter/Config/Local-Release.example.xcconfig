@@ -1,3 +1,7 @@
 // Copy to Local-Release.xcconfig (git-ignored) and fill in, or put the key in Release.xcconfig.
 // The RevenueCat App Store iOS public SDK key — Project settings › API keys › App Store app.
 REVENUECAT_API_KEY = appl_REPLACE_ME
+
+// InfluTo creator-referral API key (it_…), from the InfluTo dashboard. Leave the placeholder until
+// the key exists: a placeholder or empty value keeps creator referrals switched off.
+INFLUTO_API_KEY = it_REPLACE_ME

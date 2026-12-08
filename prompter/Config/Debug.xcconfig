@@ -7,5 +7,9 @@
 BILLING_STORE_MODE = test-store
 REVENUECAT_API_KEY =
 COPILOT_DEV_BACKEND_HOST =
+// InfluTo creator-referral API key (it_…). Empty = creator referrals are off: the SDK is never
+// started and the "Have a creator code?" field is not shown. Set it in the git-ignored
+// Local-Debug.xcconfig, never in source.
+INFLUTO_API_KEY =
 
 #include? "Local-Debug.xcconfig"

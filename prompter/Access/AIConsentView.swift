@@ -41,6 +41,7 @@ struct AIConsentView: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.Color.card, in: RoundedRectangle(cornerRadius: 12))
+                CreatorCodeField()
                 if let privacy = LegalLinks.privacy {
                     Link("Privacy Policy", destination: privacy)
                         .font(Typography.body(13, weight: .medium))

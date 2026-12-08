@@ -1,6 +1,15 @@
 {
-  "originHash" : "533de208f7207fdd36b99a2f0036707fca012c23defe0e4e99a820106aff336d",
+  "originHash" : "d018cfb96bdf6fe27e79bfe497a3ca915f4e50d2110d96f4bd0f1c39d97d8c86",
   "pins" : [
+    {
+      "identity" : "influto-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/influto/influto-ios",
+      "state" : {
+        "revision" : "21fb472f9cfe11ea58251b25bc991c115b64889e",
+        "version" : "1.2.0"
+      }
+    },
     {
       "identity" : "purchases-ios-spm",
       "kind" : "remoteSourceControl",

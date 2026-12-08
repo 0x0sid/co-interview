@@ -87,6 +87,8 @@ struct NeverblankPaywallView: View {
                     planPicker
                     // No plans, no purchase button: a control that cannot work is not offered.
                     if !plans.isEmpty { continueButton }
+                    // Before the purchase, so the code is on the customer when RevenueCat records it.
+                    if !hasCurrentPlan { CreatorCodeField() }
                 }
                 if let message {
                     Text(message)

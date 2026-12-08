@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		150052953027B18200C22261 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = AA11223344556677889900BB /* RevenueCat */; };
 		1F6F4F1D306C593D0041AFD9 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F6F4F1C306C593D0041AFD9 /* StoreKit.framework */; };
+		AA11223344556677889900EE /* InfluTo in Frameworks */ = {isa = PBXBuildFile; productRef = AA11223344556677889900DD /* InfluTo */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -83,6 +84,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				150052953027B18200C22261 /* RevenueCat in Frameworks */,
+				AA11223344556677889900EE /* InfluTo in Frameworks */,
 				1F6F4F1D306C593D0041AFD9 /* StoreKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -167,6 +169,7 @@
 			name = neverblank;
 			packageProductDependencies = (
 				AA11223344556677889900BB /* RevenueCat */,
+				AA11223344556677889900DD /* InfluTo */,
 			);
 			productName = prompter;
 			productReference = 15004F7D3027AAF800C22261 /* neverblank.app */;
@@ -252,6 +255,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AA11223344556677889900AA /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
+				AA11223344556677889900CC /* XCRemoteSwiftPackageReference "influto-ios" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 15004F7E3027AAF800C22261 /* Products */;
@@ -695,6 +699,14 @@
 				minimumVersion = 5.0.0;
 			};
 		};
+		AA11223344556677889900CC /* XCRemoteSwiftPackageReference "influto-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/influto/influto-ios";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.2.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -702,6 +714,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA11223344556677889900AA /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
 			productName = RevenueCat;
+		};
+		AA11223344556677889900DD /* InfluTo */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA11223344556677889900CC /* XCRemoteSwiftPackageReference "influto-ios" */;
+			productName = InfluTo;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
