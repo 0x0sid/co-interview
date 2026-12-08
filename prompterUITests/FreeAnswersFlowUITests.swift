@@ -1,11 +1,12 @@
 import XCTest
 
 /// The first-run funnel on a real (local) backend: a fresh install gets its credential, consents, uses
-/// its **3 free interview answers**, and the fourth Generate opens the paywall **once** by itself — with
+/// its free drafts (the backend below is started with **3**), and the fourth Generate opens the paywall **once** by itself — with
 /// the session intact and nothing sent — and every later Generate on a new question opens it again;
 /// Upgrade opens it too, and answered pages keep working.
 ///
-/// Opt-in: start `backend/` locally with `COINTERVIEW_FAKE=1` and a temporary `ACCESS_DB_PATH`, then
+/// Opt-in: start `backend/` locally with `COINTERVIEW_FAKE=1`, `FREE_ANSWERS=3` (the deployed default
+/// is 20; three keeps the run short) and a temporary `ACCESS_DB_PATH`, then
 /// run with `TEST_RUNNER_NEVERBLANK_ACCESS_URL=http://127.0.0.1:<port>`. The backend is the fake
 /// provider (canned answers, nothing billed); the allowance and its ledger are the real code. The
 /// test identity is fresh (`-NeverblankResetAccess`), so no real installation is touched. Purchases
@@ -82,8 +83,8 @@ final class FreeAnswersFlowUITests: XCTestCase {
         let app = launch(reset: true)
         XCTAssertTrue(app.waitForNeverblankHome(), "Neverblank did not open on its home screen")
         allowPermissionPrompts()
-        XCTAssertTrue(element(app, "free-answers-disclosure").waitForExistence(timeout: 20), "the 3 free answers are not disclosed")
-        XCTAssertTrue(element(app, "free-answers-disclosure").label.contains("3 free interview answers"))
+        XCTAssertTrue(element(app, "free-answers-disclosure").waitForExistence(timeout: 20), "the free drafts are not disclosed")
+        XCTAssertTrue(element(app, "free-answers-disclosure").label.contains("3 free drafts"))
         save(app, "free-1-home")
 
         let start = app.buttons["start-interview"]
@@ -93,23 +94,23 @@ final class FreeAnswersFlowUITests: XCTestCase {
         start.tap()
         let agree = app.buttons["ai-consent-agree"]
         XCTAssertTrue(agree.waitForExistence(timeout: 10), "no AI consent before the first Live interview")
-        XCTAssertTrue(app.staticTexts["3 free interview answers"].exists)
+        XCTAssertTrue(app.staticTexts["20 free drafts"].exists)
         agree.tap()
 
         XCTAssertTrue(app.buttons["Generate an answer"].waitForExistence(timeout: 15), "the Live interview never opened")
         XCTAssertTrue(element(app, "free-answers-status").waitForExistence(timeout: 20))
-        XCTAssertEqual(status(app), "3 free answers left")
+        XCTAssertEqual(status(app), "3 free drafts left")
         save(app, "free-2-three-included")
 
-        generateAndWait(app, expectStatus: "2 free answers left")
-        generateAndWait(app, expectStatus: "1 free answer left")
+        generateAndWait(app, expectStatus: "2 free drafts left")
+        generateAndWait(app, expectStatus: "1 free draft left")
         save(app, "free-3-one-remaining")
 
         // A. The third new answer succeeds and uses the last free answer.
-        generateAndWait(app, expectStatus: "3 free answers used")
+        generateAndWait(app, expectStatus: "3 free drafts used")
         let headline = app.staticTexts["Never interview alone again."]
         XCTAssertFalse(headline.exists, "the third answer was covered by the paywall")
-        XCTAssertEqual(status(app), "3 free answers used")
+        XCTAssertEqual(status(app), "3 free drafts used")
         XCTAssertEqual(element(app, "upgrade-inline").label, "Upgrade", "no inline Upgrade after the third answer")
         XCTAssertTrue(pageCounter(app, "3/3").exists)
         save(app, "free-4-used-inline-upgrade")
@@ -136,7 +137,7 @@ final class FreeAnswersFlowUITests: XCTestCase {
             XCTAssertTrue(headline.waitForNonExistence(timeout: 10))
         }
         XCTAssertFalse(pageCounter(app, "/4").exists, "a blocked question made a page")
-        XCTAssertEqual(status(app), "3 free answers used")
+        XCTAssertEqual(status(app), "3 free drafts used")
         save(app, "free-6-generate-reopens-paywall")
 
         // E. Left alone for several minutes: nothing opens by itself.
@@ -168,7 +169,7 @@ final class FreeAnswersFlowUITests: XCTestCase {
         XCTAssertTrue(pageCounter(app, "4/4").waitForExistence(timeout: 30), "the follow-up did not open its page")
         XCTAssertTrue(element(app, "answer-complete").waitForExistence(timeout: 30), "the follow-up was not answered")
         XCTAssertFalse(headline.exists, "a follow-up opened the paywall")
-        XCTAssertEqual(status(app), "3 free answers used", "credited pages used no allowance")
+        XCTAssertEqual(status(app), "3 free drafts used", "credited pages used no allowance")
         save(app, "free-8-regenerate-and-follow-up")
 
         // Settings › Subscription is reachable mid-interview.
@@ -182,7 +183,7 @@ final class FreeAnswersFlowUITests: XCTestCase {
         XCTAssertTrue(again.waitForNeverblankHome())
         let disclosure = element(again, "free-answers-disclosure")
         XCTAssertTrue(disclosure.waitForExistence(timeout: 20))
-        let used = expectation(for: NSPredicate(format: "label CONTAINS %@", "free AI answers are used"), evaluatedWith: disclosure)
+        let used = expectation(for: NSPredicate(format: "label CONTAINS %@", "free drafts are used"), evaluatedWith: disclosure)
         wait(for: [used], timeout: 20)
         let restart = again.buttons["start-interview"]
         XCTAssertTrue(restart.waitForExistence(timeout: 30))

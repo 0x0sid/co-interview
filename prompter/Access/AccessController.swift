@@ -5,7 +5,7 @@ import Observation
 ///
 /// **The rule:** an authenticated installation AND (an active `neverblank_pro` OR free answers left).
 ///
-/// A free installation gets **3 free AI answers** in total (`backend/access.mjs`, "Free answers"). The
+/// A free installation gets **20 free drafts** (AI answers) in total, granted once (`backend/access.mjs`, "Free answers"). The
 /// backend's ledger is the authority; this type mirrors it so the app can say how many are left and
 /// open the paywall on the next new question **before** any request is sent.
 /// The backend applies the same rule to every paid request and is the authority; this type decides
@@ -160,7 +160,7 @@ final class AccessController {
         Task { await refresh() }
     }
 
-    /// Recorded once, when the second free answer has been used.
+    /// Recorded once, when the last free draft has been used.
     private func noteExhaustionIfNeeded() {
         guard areFreeAnswersUsed, !isPro, !record.exhaustionLogged, credential != nil else { return }
         record.exhaustionLogged = true

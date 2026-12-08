@@ -4,8 +4,9 @@ import Foundation
 /// whether the exhaustion event was sent. It usually outlives a reinstall; either way the backend's
 /// ledger is the real limit (`backend/access.mjs`).
 struct FreeAnswersRecord: Codable, Equatable, Sendable {
-    /// The allowance the app assumes before the backend has answered.
-    static let limit = 3
+    /// The allowance the app assumes before the backend has answered: 20 free drafts, granted once
+    /// per installation (`FREE_ANSWERS` in `backend/access.mjs`). The backend's figure wins once known.
+    static let limit = 20
     var used = 0
     var exhaustionLogged = false
     /// **Presentation only.** The paywall has already opened by itself once because the free
@@ -59,7 +60,7 @@ struct FreeAnswersLedger: Sendable {
 /// What opened the paywall. Sent with `paywall_viewed`, and it decides what a purchase resumes: only
 /// a paywall opened *by Generate* ever sends anything afterwards.
 enum PaywallTrigger: String, Codable, Sendable {
-    /// The inline "Unlock Pro" shown once both free answers are used.
+    /// The inline "Unlock Pro" shown once the free drafts are used.
     case freeAnswersExhausted = "free_answers_exhausted"
     case generate
     case settings

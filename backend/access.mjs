@@ -19,9 +19,14 @@
 //
 // ## Free answers
 //
-// - A free installation gets `FREE_ANSWERS` (3) successfully answered questions in total — not per
-//   day, not per session, and not an App Store trial. (Raised from 2 on 2026-09-28; stored usage is
-//   kept, so an installation that had used 2 has 1 left.)
+// - A free installation gets `FREE_ANSWERS` (20) successfully answered questions in total — granted
+//   once, not per day, not per session, and not an App Store trial. (Raised from 2 to 3 on
+//   2026-09-28 and from 3 to 20 on 2026-12-07; stored usage is kept, so an installation that had
+//   used 3 has 17 left.)
+// - **Weekly refill, off by default** (`FREE_WEEKLY_REFILL`, 0 = off). When set to N, an installation
+//   that has used its whole allowance is topped back up to N free answers once per 7 days. The clock
+//   starts the first time the server sees the allowance used up; unused refill answers do not
+//   accumulate. Refill credits already granted are kept if the flag is later switched off.
 // - Before an answer is generated, one unit of capacity is **reserved** in a single statement that
 //   succeeds only while `used + active reservations < limit`, so simultaneous taps cannot exceed it.
 // - When the stream ends the reservation is **settled once**: a delivered, non-empty answer (prose or
@@ -64,7 +69,9 @@ export function accessLimitsFromEnv(env = process.env) {
     return Number.isFinite(value) && value >= 0 ? value : fallback;
   };
   return {
-    freeAnswers: number("FREE_ANSWERS", 3),
+    freeAnswers: number("FREE_ANSWERS", 20),
+    // 0 = off. N = top an exhausted installation back up to N free answers once per week.
+    weeklyRefill: number("FREE_WEEKLY_REFILL", 0),
     freeDetections: number("FREE_MAX_DETECTIONS", 300),
     freeMaxUncounted: number("FREE_MAX_UNCOUNTED", 10),
     freeRedeliveries: number("FREE_REDELIVERIES", 8),
@@ -74,6 +81,8 @@ export function accessLimitsFromEnv(env = process.env) {
     installsPerHourPerIP: number("INSTALLS_PER_HOUR_PER_IP", 10),
   };
 }
+
+const WEEK_MS = 7 * 24 * 3_600_000;
 
 const hashSecret = (secret) => createHash("sha256").update(`neverblank-installation:${secret}`).digest();
 
@@ -133,6 +142,9 @@ export class AccessStore {
     if (!columns.has("free_used")) this.db.exec("ALTER TABLE previews ADD COLUMN free_used INTEGER");
     if (!columns.has("uncounted")) this.db.exec("ALTER TABLE previews ADD COLUMN uncounted INTEGER NOT NULL DEFAULT 0");
     if (!columns.has("migrated_from")) this.db.exec("ALTER TABLE previews ADD COLUMN migrated_from TEXT");
+    // Weekly refill (off by default): bonus credits granted so far, and when the refill clock last moved.
+    if (!columns.has("refill_granted")) this.db.exec("ALTER TABLE previews ADD COLUMN refill_granted INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("refill_at")) this.db.exec("ALTER TABLE previews ADD COLUMN refill_at INTEGER");
     return this.db.prepare(
       `UPDATE previews SET
          free_used = CASE WHEN ended_at IS NOT NULL THEN ? ELSE MIN(answers_used, ?) END,
@@ -166,11 +178,39 @@ export class AccessStore {
     return { id: row.id, appUserID: row.app_user_id };
   }
 
+  /**
+   * The weekly refill, when `limits.weeklyRefill` is on: an installation whose allowance is used up
+   * is topped back up to `weeklyRefill` free answers, at most once per 7 days. The first time the
+   * allowance is seen used up only starts the clock. Synchronous, so it cannot interleave with a
+   * reservation.
+   */
+  applyWeeklyRefill(installationID, limits) {
+    if (!(limits.weeklyRefill > 0)) return;
+    const row = this.db.prepare("SELECT free_used, refill_granted, refill_at FROM previews WHERE installation_id = ?").get(installationID);
+    if (!row || (row.free_used ?? 0) < limits.freeAnswers) return;
+    const at = this.now();
+    if (row.refill_at === null || row.refill_at === undefined) {
+      this.db.prepare("UPDATE previews SET refill_at = ? WHERE installation_id = ?").run(at, installationID);
+      return;
+    }
+    if (at - row.refill_at < WEEK_MS) return;
+    const granted = Math.max(row.refill_granted ?? 0, row.free_used - limits.freeAnswers + Math.floor(limits.weeklyRefill));
+    this.db.prepare("UPDATE previews SET refill_granted = ?, refill_at = ? WHERE installation_id = ?").run(granted, at, installationID);
+  }
+
+  /** The allowance in force for an installation: `FREE_ANSWERS` plus any refill credits granted. */
+  freeLimit(installationID, limits) {
+    this.applyWeeklyRefill(installationID, limits);
+    const row = this.db.prepare("SELECT refill_granted FROM previews WHERE installation_id = ?").get(installationID);
+    return limits.freeAnswers + (row?.refill_granted ?? 0);
+  }
+
   freeState(installationID, limits) {
+    const limit = this.freeLimit(installationID, limits);
     const row = this.db.prepare("SELECT free_used, uncounted, detections_used FROM previews WHERE installation_id = ?").get(installationID) ?? {};
     const reserved = this.db.prepare("SELECT COUNT(*) AS n FROM reservations WHERE installation_id = ? AND created_at > ?")
       .get(installationID, this.now() - limits.reservationTtlMs).n;
-    return { used: row.free_used ?? 0, uncounted: row.uncounted ?? 0, detections: row.detections_used ?? 0, reserved };
+    return { used: row.free_used ?? 0, uncounted: row.uncounted ?? 0, detections: row.detections_used ?? 0, reserved, limit };
   }
 
   /**
@@ -193,7 +233,7 @@ export class AccessStore {
        SELECT ?, ?, ?, ?
        WHERE (SELECT free_used FROM previews WHERE installation_id = ?)
            + (SELECT COUNT(*) FROM reservations WHERE installation_id = ? AND created_at > ?) < ?`
-    ).run(id, installationID, generationKey ?? null, at, installationID, installationID, at - limits.reservationTtlMs, limits.freeAnswers);
+    ).run(id, installationID, generationKey ?? null, at, installationID, installationID, at - limits.reservationTtlMs, state.limit);
     return inserted.changes === 1 ? { reservation: { id, installationID, generationKey, redelivery: false } } : { refused: "exhausted" };
   }
 
@@ -229,7 +269,7 @@ export class AccessStore {
     return this.db.prepare(
       `UPDATE previews SET detections_used = detections_used + 1
        WHERE installation_id = ? AND free_used < ? AND detections_used < ? AND uncounted < ?`
-    ).run(installationID, limits.freeAnswers, limits.freeDetections, limits.freeMaxUncounted).changes === 1;
+    ).run(installationID, this.freeLimit(installationID, limits), limits.freeDetections, limits.freeMaxUncounted).changes === 1;
   }
 
   cachedEntitlement(installationID) {
@@ -363,12 +403,12 @@ export class AccessControl {
   async describe(installation, { refresh = false } = {}) {
     const pro = await this.pro(installation, { refresh });
     const free = this.store.freeState(installation.id, this.limits);
-    const remaining = free.uncounted >= this.limits.freeMaxUncounted ? 0 : Math.max(0, this.limits.freeAnswers - free.used);
+    const remaining = free.uncounted >= this.limits.freeMaxUncounted ? 0 : Math.max(0, free.limit - free.used);
     return {
       entitlement: ENTITLEMENT,
       app_user_id: installation.appUserID,
       pro: { active: pro.active, expires_at: pro.expiresAt ? new Date(pro.expiresAt).toISOString() : null, verified: pro.source !== "verification_failed" && pro.source !== "unconfigured" },
-      free_answers: { limit: this.limits.freeAnswers, used: free.used, remaining },
+      free_answers: { limit: free.limit, used: free.used, remaining },
       // Kept for app builds from before the two-answer allowance; derived from the same ledger.
       preview: { state: remaining === 0 ? "ended" : free.used > 0 ? "started" : "available", answers_left: remaining },
     };

@@ -25,20 +25,20 @@ function check(label, condition, detail = "") {
 // The mechanism is tested with a limit of 2 (pinned here); the deployed default is checked below.
 const limits = { ...accessLimitsFromEnv({}), freeAnswers: 2, freeMaxUncounted: 4, freeRedeliveries: 2 };
 
-// The deployed defaults, which the app's wording states ("3 free interview answers").
+// The deployed defaults, which the app's wording states ("20 free drafts").
 {
   const defaults = accessLimitsFromEnv({});
-  check("default: 3 free answers, 300 free detections, 10 unsuccessful free attempts",
-    defaults.freeAnswers === 3 && defaults.freeDetections === 300 && defaults.freeMaxUncounted === 10);
+  check("default: 20 free answers, no weekly refill, 300 free detections, 10 unsuccessful free attempts",
+    defaults.freeAnswers === 20 && defaults.weeklyRefill === 0 && defaults.freeDetections === 300 && defaults.freeMaxUncounted === 10);
   check("default: a page's key may be re-served 8 times (Regenerate, follow-ups, Retry)", defaults.freeRedeliveries === 8);
 }
 
-// Three answered questions with the deployed defaults; regenerate and follow-ups on a page are free.
+// Three answered questions (the limit pinned to 3); regenerate and follow-ups on a page are free.
 console.log("three free questions");
 {
   let clock = 5_000_000;
   const now = () => clock;
-  const defaults = accessLimitsFromEnv({});
+  const defaults = { ...accessLimitsFromEnv({}), freeAnswers: 3 };
   const store = new AccessStore(":memory:", { now });
   store.migrate(defaults);
   const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: defaults, now });
@@ -62,12 +62,12 @@ console.log("three free questions");
   check("the allowance reads 3 used, 0 left", (await control.describe(me)).free_answers.remaining === 0);
 }
 
-// Cancellation and concurrency with the deployed limit.
+// Cancellation and concurrency (the limit pinned to 3).
 console.log("cancellation and concurrency");
 {
   let clock = 7_000_000;
   const now = () => clock;
-  const defaults = accessLimitsFromEnv({});
+  const defaults = { ...accessLimitsFromEnv({}), freeAnswers: 3 };
   const store = new AccessStore(":memory:", { now });
   store.migrate(defaults);
   const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: defaults, now });
@@ -119,11 +119,56 @@ console.log("migration to three");
   const me = before.authenticate({ headers: { authorization: `Installation ${c.installation_id}.${c.secret}` } });
   for (const key of ["a", "b"]) { const r = await before.authorize(me, "answer", { generationKey: key }); before.settle(r.reservation, { textDelivered: true }); }
   check("under the old limit, 2 used means none left", (await before.describe(me)).free_answers.remaining === 0);
-  const after = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: accessLimitsFromEnv({}), now });
+  const after = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: { ...accessLimitsFromEnv({}), freeAnswers: 3 }, now });
   const described = await after.describe(me);
   check("with 3 free, the same installation has 1 left and keeps its history", described.free_answers.used === 2 && described.free_answers.remaining === 1);
   const third = await after.authorize(me, "answer", { generationKey: "c" });
   check("…and its third question is answered", third.allowed);
+}
+
+// The weekly refill: off by default; when on, an exhausted installation is topped up once a week.
+console.log("weekly refill");
+{
+  const WEEK = 7 * 24 * 3_600_000;
+  let clock = 8_000_000;
+  const now = () => clock;
+  const make = (weeklyRefill) => {
+    const refillLimits = { ...accessLimitsFromEnv({}), freeAnswers: 2, weeklyRefill };
+    const store = new AccessStore(":memory:", { now });
+    store.migrate(refillLimits);
+    const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: refillLimits, now });
+    const c = control.register("6.6.6.6");
+    const me = control.authenticate({ headers: { authorization: `Installation ${c.installation_id}.${c.secret}` } });
+    let n = 0;
+    const ask = async () => {
+      const r = await control.authorize(me, "answer", { generationKey: `refill-${n += 1}` });
+      if (r.allowed) control.settle(r.reservation, { textDelivered: true });
+      return r.allowed;
+    };
+    const left = async () => (await control.describe(me)).free_answers.remaining;
+    return { ask, left };
+  };
+
+  const off = make(0);
+  await off.ask(); await off.ask();
+  clock += 5 * WEEK;
+  check("flag off: nothing comes back, however long the wait", (await off.left()) === 0 && !(await off.ask()));
+
+  const on = make(3);
+  await on.ask(); await on.ask();
+  check("flag on: nothing at the moment the allowance runs out", (await on.left()) === 0 && !(await on.ask()));
+  clock += WEEK - 1;
+  check("flag on: nothing before a week has passed", (await on.left()) === 0);
+  clock += 1;
+  check("flag on: 3 after a week", (await on.left()) === 3);
+  check("…and exactly 3 are answered", (await on.ask()) && (await on.ask()) && (await on.ask()) && !(await on.ask()));
+  clock += WEEK - 1;
+  check("no second refill inside the same week", (await on.left()) === 0);
+  clock += 3 * WEEK;
+  check("weeks that were skipped do not accumulate", (await on.left()) === 3);
+  await on.ask();
+  clock += WEEK;
+  check("a part-used refill is topped back up to 3, not added to", (await on.left()) === 3);
 }
 
 // --- Part 1: rules --------------------------------------------------------------------------------

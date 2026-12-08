@@ -1797,7 +1797,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  gateway:  ${baseConfig.text_provider}  profile: ${baseConfig.profile}${FAKE ? "  (DEVELOPMENT FAKE — answers are canned text)" : ""}`);
   console.log(`  provider: ${providerMode}`);
   console.log(`  auth:     ${TOKENS.length ? `${TOKENS.length} operator token(s)` : "no operator tokens"}; installations enabled`);
-  console.log(`  free answers: ${accessLimits.freeAnswers} per installation; ${migratedPreviews} preview record(s) migrated at start-up`);
+  console.log(`  free answers: ${accessLimits.freeAnswers} per installation, weekly refill ${accessLimits.weeklyRefill || "off"}; ${migratedPreviews} preview record(s) migrated at start-up`);
   console.log(`  access:   db=${ACCESS_DB_PATH} entitlement=${ENTITLEMENT} ${revenueCatVerifier ? `verified with RevenueCat (${REVENUECAT_KEY_SOURCE})` : "UNVERIFIED — no RevenueCat key, nobody is Pro"}`);
   console.log(`  decisions: ${decisionConfig.mode} (${decisionConfig.modeReason})${decisionConfig.mode === "off" ? "" : `  via=${decisionConfig.transport}  model=${decisionConfig.model}${decisionConfig.activeDecisions.length ? `  active=[${decisionConfig.activeDecisions}]` : ""}`}`);
   if (!FAKE && providerMode === "configured") {

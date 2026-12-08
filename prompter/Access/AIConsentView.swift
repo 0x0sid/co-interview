@@ -31,7 +31,7 @@ struct AIConsentView: View {
                 point("lock", "It is used only to answer during your interview — never for advertising, and never sold.")
                 point("person.2", "Let the people you are speaking with know that you use an assistant, where that is expected or required.")
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("\(FreeAnswersRecord.limit) free interview answers")
+                    Text(AccessCopy.freeDraftsHeadline)
                         .font(Typography.body(14, weight: .semibold))
                         .foregroundStyle(Theme.Color.ink)
                     Text(AccessCopy.freeAnswersDisclosure)
@@ -72,33 +72,36 @@ struct AIConsentView: View {
 
 /// Wording used in more than one place, so the free answers are described the same way everywhere.
 enum AccessCopy {
-    static let freeAnswersDisclosure = "Every new install includes \(FreeAnswersRecord.limit) free interview answers in total — one per question you ask; regenerating an answer or a follow-up on it is free. They don't renew, this isn't an App Store trial, and nothing is charged. After that, listening and the transcript keep working on your iPhone; more answers need Neverblank Pro."
+    /// "20 free drafts" — the same words as the App Store text and the website FAQ.
+    static let freeDraftsHeadline = "\(FreeAnswersRecord.limit) free drafts"
+
+    static let freeAnswersDisclosure = "Every new install includes \(FreeAnswersRecord.limit) free drafts in total — one per question you ask; regenerating a draft or a follow-up on it is free. They don't renew, this isn't an App Store trial, and nothing is charged. After that, listening and the transcript keep working on your iPhone; more drafts need Neverblank Pro."
 
     /// The free-answer state in one line, by how many are left.
     static func freeAnswersStatus(remaining: Int, limit: Int = FreeAnswersRecord.limit) -> String {
         switch remaining {
-        case let count where count >= limit: "\(limit) free interview answers included."
-        case 1: "1 free interview answer remaining."
-        case let count where count > 1: "\(count) free interview answers remaining."
-        default: "Your \(limit) free interview answers are used. Become Pro for more."
+        case let count where count >= limit: "\(limit) free drafts included."
+        case 1: "1 free draft remaining."
+        case let count where count > 1: "\(count) free drafts remaining."
+        default: "Your \(limit) free drafts are used. Become Pro for more."
         }
     }
 
-    /// "2 free interview answers remaining" — without the full stop, for compact places.
+    /// "2 free drafts remaining" — without the full stop, for compact places.
     static func freeAnswersRemaining(_ count: Int) -> String {
-        count == 1 ? "1 free interview answer remaining" : "\(count) free interview answers remaining"
+        count == 1 ? "1 free draft remaining" : "\(count) free drafts remaining"
     }
 
     /// The quiet locked state once the free answers are used.
-    static func freeAnswersUsed(limit: Int) -> String { "\(limit) free answers used. The transcript keeps going." }
+    static func freeAnswersUsed(limit: Int) -> String { "\(limit) free drafts used. The transcript keeps going." }
 
-    /// The interview screen's short line beside Upgrade: "3 free answers left", "1 free answer left",
-    /// "3 free answers used".
+    /// The interview screen's short line beside Upgrade: "20 free drafts left", "1 free draft left",
+    /// "20 free drafts used".
     static func freeAnswersLeft(remaining: Int, limit: Int = FreeAnswersRecord.limit) -> String {
         switch remaining {
-        case 1: "1 free answer left"
-        case let count where count > 1: "\(min(count, limit)) free answers left"
-        default: "\(limit) free answers used"
+        case 1: "1 free draft left"
+        case let count where count > 1: "\(min(count, limit)) free drafts left"
+        default: "\(limit) free drafts used"
         }
     }
 }

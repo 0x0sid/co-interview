@@ -35,10 +35,10 @@ struct FreeAllowancePaywallTests {
     /// The interview screen's short status beside Upgrade.
     @Test
     func theInterviewStatusSaysHowManyFreeAnswersAreLeft() {
-        #expect(AccessCopy.freeAnswersLeft(remaining: 3, limit: 3) == "3 free answers left")
-        #expect(AccessCopy.freeAnswersLeft(remaining: 2, limit: 3) == "2 free answers left")
-        #expect(AccessCopy.freeAnswersLeft(remaining: 1, limit: 3) == "1 free answer left")
-        #expect(AccessCopy.freeAnswersLeft(remaining: 0, limit: 3) == "3 free answers used")
+        #expect(AccessCopy.freeAnswersLeft(remaining: 3, limit: 3) == "3 free drafts left")
+        #expect(AccessCopy.freeAnswersLeft(remaining: 2, limit: 3) == "2 free drafts left")
+        #expect(AccessCopy.freeAnswersLeft(remaining: 1, limit: 3) == "1 free draft left")
+        #expect(AccessCopy.freeAnswersLeft(remaining: 0, limit: 3) == "3 free drafts used")
     }
 
     @Test
@@ -95,11 +95,12 @@ struct FreeAllowancePaywallTests {
     func aRecordSavedBeforeTheFlagExistedKeepsItsUsage() throws {
         let old = try JSONDecoder().decode(FreeAnswersRecord.self, from: Data(#"{"used":2,"exhaustionLogged":false}"#.utf8))
         #expect(old == FreeAnswersRecord(used: 2, exhaustionLogged: false, automaticPaywallSeen: false))
-        // An installation that had used all three before this update: still three, never back to 0.
-        let spent = try JSONDecoder().decode(FreeAnswersRecord.self, from: Data(#"{"used":3,"exhaustionLogged":true}"#.utf8))
-        #expect(spent.used == 3 && spent.exhaustionLogged && !spent.automaticPaywallSeen)
+        // An installation that had used its whole allowance before this update: still used, never back to 0.
+        let limit = FreeAnswersRecord.limit
+        let spent = try JSONDecoder().decode(FreeAnswersRecord.self, from: Data(#"{"used":\#(limit),"exhaustionLogged":true}"#.utf8))
+        #expect(spent.used == limit && spent.exhaustionLogged && !spent.automaticPaywallSeen)
         let updated = AccessControllerTests.make(ledger: FreeAnswersLedger(load: { spent }, save: { _ in }))
-        #expect(updated.controller.freeAnswersUsed == 3 && updated.controller.areFreeAnswersUsed)
+        #expect(updated.controller.freeAnswersUsed == limit && updated.controller.areFreeAnswersUsed)
         #expect(updated.controller.requestAutomaticPaywall(.generate) == .presented,
                 "an updated installation gets the paywall on Generate")
         let round = try JSONDecoder().decode(FreeAnswersRecord.self, from: JSONEncoder().encode(FreeAnswersRecord(used: 3, automaticPaywallSeen: true)))
