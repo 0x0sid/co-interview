@@ -150,6 +150,22 @@ enum PlanSavings {
             .max { $0.1 < $1.1 }?.0
     }
 
+    /// The discount tag's figures for a plan: what its period costs at the dearest plan's rate (twelve
+    /// monthly payments, for Yearly against Monthly) and the saving. Nil when the plan *is* the dearest,
+    /// or saves nothing — a crossed-out price is never shown without a real one behind it.
+    static func reference(for plan: Price, among prices: [Price]) -> (amount: Decimal, percent: Int)? {
+        guard let baseline = baseline(prices), baseline.kind != plan.kind,
+              let percent = savingPercent(plan, comparedWith: baseline),
+              let weeks = plan.kind.weeks, let baselineWeeks = baseline.kind.weeks else { return nil }
+        // Whole payments where the periods divide evenly (12 months in a year), so the figure is
+        // exactly "12 × Monthly" and not a rounding of it.
+        let ratio = weeks / baselineWeeks
+        let payments = NSDecimalNumber(decimal: ratio).doubleValue
+        let whole = payments.rounded()
+        let multiplier = abs(payments - whole) < 0.01 ? Decimal(Int(whole)) : ratio
+        return (baseline.amount * multiplier, percent)
+    }
+
     /// Kept for the original weekly/monthly comparison.
     static func monthlySavingPercent(weekly: Decimal, monthly: Decimal, weeklyCurrency: String?, monthlyCurrency: String?) -> Int? {
         guard weeklyCurrency != nil else { return nil }

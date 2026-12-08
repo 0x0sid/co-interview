@@ -3,9 +3,10 @@ import SwiftUI
 /// Neverblank Pro. Sells the moment of use — real-time help while the questions are being asked —
 /// with two plans at the store's own localized prices.
 ///
-/// **Honest by construction:** no urgency, no invented discount or crossed-out price, no counts or
-/// ratings. "Best value" and the saving appear only when the store's real prices support them
-/// (`PlanSavings`). Auto-renewal terms, Restore Purchases and the legal links are always on the page.
+/// **Honest by construction:** no urgency, no invented discount, no counts or ratings. A plan carries
+/// a discount tag — a crossed-out price and "Save N%" — only when the store's real prices support it
+/// (`PlanSavings`): the crossed-out figure is what the same period costs on the dearest plan in this
+/// offering (twelve months of Monthly, for Yearly), never a price that was not charged by the store. Auto-renewal terms, Restore Purchases and the legal links are always on the page.
 ///
 /// A purchase counts only once the **backend** confirms Pro (`AccessController.verifyProAfterPurchase`);
 /// `onFinish(true)` means verified access, and only then does a held Generate request go out.
@@ -257,6 +258,15 @@ struct NeverblankPaywallView: View {
                             .foregroundStyle(Theme.Color.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if let discount = discount(for: offer), state != .managedByApple {
+                        Text("Save \(discount.percent)%")
+                            .font(Typography.body(11.5, weight: .semibold))
+                            .foregroundStyle(Theme.Color.onDark)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Theme.Color.action, in: Capsule())
+                            .accessibilityIdentifier("plan-discount-\(offer.kind.rawValue)")
+                    }
                     if state == .managedByApple {
                         Text("Change in Apple subscriptions")
                             .font(Typography.body(11.5))
@@ -266,11 +276,21 @@ struct NeverblankPaywallView: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 8)
-                Text(offer.pricePerPeriod)
-                    .font(Typography.body(15, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(state == .current ? Theme.Color.secondary : Theme.Color.ink)
-                    .multilineTextAlignment(.trailing)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let discount = discount(for: offer), state != .managedByApple {
+                        Text(discount.was)
+                            .font(Typography.body(12.5))
+                            .strikethrough()
+                            .foregroundStyle(Theme.Color.secondary)
+                            .accessibilityLabel("Instead of \(discount.was)")
+                            .accessibilityIdentifier("plan-was-\(offer.kind.rawValue)")
+                    }
+                    Text(offer.pricePerPeriod)
+                        .font(Typography.body(15, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(state == .current ? Theme.Color.secondary : Theme.Color.ink)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 14)
@@ -440,8 +460,17 @@ struct NeverblankPaywallView: View {
         if let support = LegalLinks.support { Link("Support", destination: support) }
     }
 
+    /// The discount tag for a plan: what the same period costs at the dearest plan's rate (crossed
+    /// out), and the saving, rounded down. Nil unless the store's prices make this plan genuinely
+    /// cheaper — so with one plan, mixed currencies or no real saving, no tag is shown.
+    private func discount(for offer: EntitlementService.PlanOffer) -> (was: String, percent: Int)? {
+        guard let reference = PlanSavings.reference(
+            for: PlanSavings.Price(kind: offer.kind, amount: offer.price, currency: offer.currencyCode), among: prices),
+              let currency = offer.currencyCode else { return nil }
+        return (EntitlementService.PlanOffer.format(reference.amount, currencyCode: currency), reference.percent)
+    }
+
     /// Only what the price itself says: a yearly plan's per-month equivalent, from its own store price.
-    /// No badges, no savings claims.
     private func subtitle(for offer: EntitlementService.PlanOffer) -> String? {
         offer.monthlyEquivalent.map { "\($0) / month" }
     }
