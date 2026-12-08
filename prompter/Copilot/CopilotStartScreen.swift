@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import AVFoundation
 import Speech
+import StoreKit
 
 /// Neverblank's home: the interview language, saved interviews and **Live**. A Release build opens
 /// here directly (`RootView`); Demo, the pipeline prototype, the sample project and provider
@@ -26,6 +27,8 @@ struct CopilotStartScreen: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AccessController.self) private var access
     @Environment(EntitlementService.self) private var entitlements
+    /// The system's rating sheet. Asked for only here, on Home, never over a live session.
+    @Environment(\.requestReview) private var requestReview
     @Query private var settingsQuery: [AppSettings]
     /// Home's Meetings: the newest five, five more each time the list is scrolled to its end.
     @State private var meetings = MeetingsPager()
@@ -145,7 +148,10 @@ struct CopilotStartScreen: View {
         }
         // The v2.5 interview screen. Demo plays a scripted interview through it; Live opens the
         // state that says what it would need, rather than quietly showing the script.
-        .fullScreenCover(item: $launch, onDismiss: { liveFeed = nil }) { launch in
+        .fullScreenCover(item: $launch, onDismiss: {
+            liveFeed = nil
+            requestReviewIfDue()
+        }) { launch in
             NavigationStack {
                 switch launch.mode {
                 case .demo:
@@ -674,6 +680,21 @@ struct CopilotStartScreen: View {
     }
 
     #endif
+
+    /// The interview screen has just closed: if enough Generates have succeeded and this version has
+    /// not asked yet, ask for a rating — the system sheet, nothing before it. Waits a moment so the
+    /// cover has finished closing, and gives up if anything else has opened meanwhile.
+    private func requestReviewIfDue() {
+        let prompt = ReviewPrompt()
+        guard prompt.shouldRequest else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard launch == nil, settingsPaywall == nil, !isShowingSettings, !isAskingConsent,
+                  transcriptFor == nil, prompt.shouldRequest else { return }
+            prompt.markRequested()
+            requestReview()
+        }
+    }
 
     /// Opens an interview; a live one gets its feed here, once.
     private func open(_ newLaunch: InterviewLaunch) {

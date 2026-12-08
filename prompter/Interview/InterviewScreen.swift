@@ -198,6 +198,8 @@ struct InterviewScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .task {
             if enforcesAccess, let access { model.attachAccess(access) }
+            // Counted only; the rating request itself waits for the home screen (`ReviewPrompt`).
+            if model.mode == .live { model.onSuccessfulGenerate = { ReviewPrompt().noteSuccessfulGenerate() } }
             model.files = files
             recorder?.attach(to: model)
             recorder?.setRunning(scenePhase == .active)

@@ -213,6 +213,10 @@ final class InterviewScreenModel {
         }
     }
 
+    /// A Generate finished with a usable answer on screen. Set by the Live screen to count towards
+    /// the App Store review request (`ReviewPrompt`); nothing is ever shown from here.
+    var onSuccessfulGenerate: (() -> Void)?
+
     /// Connects a Live session to Neverblank access: paid requests and question detection ask the
     /// gate first. Transcription is never gated.
     func attachAccess(_ gate: any InterviewAccessGate) {
@@ -1467,7 +1471,9 @@ final class InterviewScreenModel {
         answer.blocks = blocks                   // in the order the feed gave them: prose and code interleaved
         // Counted exactly as the backend settles it: text arrived and it was not a request for input.
         let askedForInput = (answer.need ?? pendingNeeds[requestID]) != nil
-        settleCredit(generation, usable: Self.hasVisibleText(blocks) && !askedForInput)
+        let usable = Self.hasVisibleText(blocks) && !askedForInput
+        settleCredit(generation, usable: usable)
+        if usable { onSuccessfulGenerate?() }
         answer.highlight = highlight
         answer.isComplete = true
         question.answers[answerIndex] = answer
