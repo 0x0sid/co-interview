@@ -35,9 +35,9 @@ scheme uses a `.storekit` file.
 | File | Committed | Holds |
 | --- | --- | --- |
 | `Debug.xcconfig` | yes | `BILLING_STORE_MODE = test-store`; includes `Local-Debug.xcconfig` last |
-| `Local-Debug.xcconfig` | **no** (template `Local-Debug.example.xcconfig`) | Test Store key, `COPILOT_DEV_BACKEND_HOST` (host only — `//` starts an xcconfig comment) |
+| `Local-Debug.xcconfig` | **no** (template `Local-Debug.example.xcconfig`) | Test Store key, `COPILOT_DEV_BACKEND_HOST` (host only — `//` starts an xcconfig comment), `INFLUTO_API_KEY` |
 | `Release.xcconfig` | yes | `BILLING_STORE_MODE = app-store`, `NEVERBLANK_BACKEND_HOST = backend--d7y3w.fly.dev`; includes `Local-Release.xcconfig` last |
-| `Local-Release.xcconfig` | **no** (template `Local-Release.example.xcconfig`) | App Store key `appl_…`. Excluded from the app bundle by a target membership exception |
+| `Local-Release.xcconfig` | **no** (template `Local-Release.example.xcconfig`) | App Store key `appl_…`, `INFLUTO_API_KEY` (`it_…`; the placeholder keeps creator referrals off). Excluded from the app bundle by a target membership exception |
 
 RevenueCat SDK keys are public, but they still stay out of the public repository. No backend token or
 provider key is ever built into the app.

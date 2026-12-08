@@ -477,3 +477,21 @@ Kotlin, Python, JavaScript/TypeScript, Swift, C/C++, C#, Go, Rust, SQL, shell, R
 gets a generic set). A scanner, not a parser, so a half-streamed block never breaks it. Ultra Contrast
 stays plain white.
 
+## Growth updates: 20 free drafts, review request, creator referrals, discount tag, session label (2026-12-07)
+
+From the owner's update list. Details are in [`BILLING.md`](BILLING.md).
+
+- **20 free drafts, once.** `FREE_ANSWERS` 3 → 20 (backend default and the app's fallback); the wording
+  is "free drafts". The backend stays the authority, so a reinstall does not reset the count. A weekly
+  refill of 3 exists behind `FREE_WEEKLY_REFILL`, **off**. Live only after the backend is deployed.
+- **Review request** after 3 successful Generates, once per version, asked on Home and never over a
+  live session; no pre-prompt, no reward.
+- **Creator referrals** through InfluTo and RevenueCat attributes, off until the key is set.
+- **Discount tag on the paywall.** The owner asked for a crossed-out price ("instead of $15"). What was
+  built is the tag the store's prices support: Yearly crossed out against twelve Monthly payments, with
+  "Save N%". A typed-in $15 was **not** added: Monthly has never sold at that price, and a reference
+  price nobody was charged is the "invented discount" this paywall excludes — App Review and consumer
+  pricing rules treat it as misleading. If Monthly's real price becomes higher, or an introductory
+  offer is set up in App Store Connect, the tag can show that.
+- **Session label:** Sales call, Interview (default) or Meeting, picked on Home above Start; it names
+  a new session's header ("Live sales call") and nothing else. Stored in UserDefaults, not per session.

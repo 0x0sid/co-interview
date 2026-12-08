@@ -10,13 +10,13 @@ device and, when the user taps Generate, suggests an answer they can read.
 
 **How to review the paid features**
 
-- Every new install includes **3 free AI answers** in total (not a subscription trial, nothing is
+- Every new install includes **20 free drafts** (AI answers) in total (not a subscription trial, nothing is
   charged, they do not renew).
 - Tap **Start interview**, accept the one-time AI-processing consent, and allow the microphone and speech
   recognition. Ask a question aloud (for example "How would you design a rate limiter?") and tap the
   **Generate** button (the sparkle at the bottom). Repeat with new questions.
-- When the free answers are used, the next new question opens the subscription screen (once; after that
-  an inline "Upgrade" is shown). Use the Sandbox account below to subscribe to **Neverblank Pro Monthly**
+- When the free drafts are used, each new question opens the subscription screen (an inline "Upgrade"
+  is shown too). Use the Sandbox account below to subscribe to **Neverblank Pro Monthly**
   or **Yearly**; answers then continue in the same interview, including the one that was waiting.
 - While subscribed, the subscription screen marks the current plan, offers Monthly → Yearly as an
   upgrade, and otherwise links to Apple's subscription management.

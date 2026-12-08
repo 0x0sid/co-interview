@@ -2,7 +2,7 @@
 
 Neverblank is an iPhone interview copilot. While Live is on it transcribes the conversation on the
 device; when the user taps Generate it writes a suggested answer from the conversation and the user's
-notes and files, through Neverblank's backend. A few answers are free; Neverblank Pro is a subscription.
+notes and files, through Neverblank's backend. The first 20 drafts are free; Neverblank Pro is a subscription.
 
 ## Status (2026-10-11)
 

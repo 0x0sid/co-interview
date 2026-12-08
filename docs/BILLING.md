@@ -40,8 +40,15 @@ never from the package slot. The code also handles Weekly and Lifetime; the offe
 
 ## Free answers
 
-- A new installation gets **3 free AI answers in total** (`FREE_ANSWERS`, app `FreeAnswersRecord.limit`) —
-  not per day, not an App Store trial, nothing charged.
+- A new installation gets **20 free drafts (AI answers) in total**, granted once (`FREE_ANSWERS`, app
+  `FreeAnswersRecord.limit`; 3 until 2026-12-07) — not per day, not an App Store trial, nothing charged.
+  The app's wording is "free drafts" everywhere, to match the App Store text and the website FAQ.
+- The count lives **on the backend**, keyed to the installation credential in the Keychain, so deleting
+  and reinstalling the app does not reset it (see Identity). Stored usage was kept when the limit was
+  raised: an installation that had used 3 has 17 left.
+- **Weekly refill — off.** `FREE_WEEKLY_REFILL` (backend, default 0). Set to 3, an installation that has
+  used its allowance is topped back up to 3 once per 7 days; the week starts when the server first
+  sees the allowance used up, and unused refills do not accumulate.
 - One credit per answered question: Retry, Regenerate and follow-ups on the same answer page reuse its
   generation key and are not charged again. Failed, empty and clarification-only answers cost nothing;
   an answer whose text reached the client counts even if it then disconnected.
@@ -49,8 +56,9 @@ never from the package slot. The code also handles Weekly and Lifetime; the offe
   limit. Abuse bounds: `FREE_MAX_UNCOUNTED`, `FREE_MAX_DETECTIONS`, `FREE_REDELIVERIES`,
   `FREE_RESERVATION_TTL_MS`.
 - When they are used up, **every Generate on a new question opens the paywall**, before any request is
-  sent (since 2026-10-13; it used to open by itself only once per installation). "3 free answers used ·
-  Upgrade" stays on the interview screen. History, files and on-device transcription keep working.
+  sent (since 2026-10-13; it used to open by itself only once per installation). "20 free drafts used ·
+  Upgrade" stays on the interview screen; before that it reads "N free drafts left", and Settings ›
+  Subscription says the same. History, files and on-device transcription keep working.
 
 ## Purchase continuity
 
@@ -75,8 +83,15 @@ and `EntitlementService.paywallAction`:
 - A purchase is never started for the product the active entitlement already comes from.
 - "Renew" is never shown; an inactive user is a new customer.
 - The page always shows Restore Purchases, Terms of Use, Privacy Policy, Support and the auto-renewal
-  terms. Prices are the store's localized prices; no badges, discounts or urgency. When nothing is
-  current, the plan the prices make cheapest per week is preselected.
+  terms. Prices are the store's localized prices; no urgency. When nothing is current, the plan the
+  prices make cheapest per week is preselected.
+- **Discount tag (2026-12-07):** a plan that is genuinely cheaper per week than the dearest plan in the
+  offering shows a crossed-out price and "Save N%" (`PlanSavings.reference`). The crossed-out figure is
+  what the same period costs on the dearest plan — for Yearly, twelve Monthly payments ($119.88 against
+  $79.99, "Save 33%") — computed from the store's own prices in the customer's currency and rounded
+  down. No figure is ever typed into the app: a "was" price the store never charged is not shown.
+- **Creator code:** "Have a creator code?" sits under the main button for a customer with no active
+  plan (and on the first-run consent screen), in builds that have an InfluTo key — see Creator referrals.
 - Settings › Subscription shows Become Pro (free or expired) or the plan, its renewal or end date and
   Manage subscription (active).
 
@@ -114,6 +129,30 @@ A failed fetch keeps the known state; it never downgrades on a network error.
 - Backend refuses (402 `pro_required`, reason `exhausted` or `too_many_unsuccessful`): the answer
   fails with the Pro message, Retry is kept, and the paywall is offered.
 
+## Creator referrals (InfluTo)
+
+`prompter/Access/CreatorReferral.swift`, Swift package `github.com/influto/influto-ios` (≥ 1.2.0).
+
+- **Key:** `INFLUTO_API_KEY = it_…` in the git-ignored `Local-Debug.xcconfig` / `Local-Release.xcconfig`,
+  expanded into the `InfluToKey` Info.plist entry. Empty or the `it_REPLACE_ME` placeholder switches
+  the whole feature off: the SDK is never started and the code field is not shown.
+- **At launch**, after RevenueCat is configured and on the installation's `nb_…` id: `initialize`,
+  `checkAttribution`, `identifyUser(nb_…)`. When RevenueCat moves to the issued id on a first launch,
+  InfluTo is told the same id and the stored code is written to that customer again.
+- **A code** typed in the field goes through `InfluTo.applyCode`; when accepted, the SDK sets the
+  RevenueCat attributes `influto_code` and `influto_referral`. Only real values are ever written.
+- The SDK's own StoreKit purchase capture is off (`autoCapture: false`); purchases are RevenueCat's.
+  RevenueCat reports them to InfluTo by webhook (`https://influ.to/api/webhooks/revenuecat/{app_id}`),
+  set in the RevenueCat dashboard once the InfluTo account exists.
+- No App Tracking Transparency prompt: the SDK uses the vendor identifier, not the advertising one.
+
+## App Store review request
+
+`prompter/App/ReviewPrompt.swift`. A Live Generate that ends with a usable answer is counted; once 3
+have succeeded, the system rating sheet is requested **on Home, after the interview screen closes** —
+never over a live session — and at most once per app version (iOS itself caps it at three a year).
+There is no screen before it and nothing is offered for a review.
+
 ## Analytics and privacy
 
 `POST /v1/events` accepts names and values from fixed lists only (`PRODUCT_EVENTS`, `sanitizeEvent`):
@@ -128,4 +167,5 @@ App User ID.
 
 App Privacy declaration: *Product Interaction* and *Purchases* collected and linked to a pseudonymous
 id, not used for tracking; *User Content* (transcript text, notes, file excerpts) collected for app
-functionality and sent to the AI provider, not stored by the backend.
+functionality and sent to the AI provider, not stored by the backend. With creator referrals on, add
+*Identifiers › Device ID*: not linked to the user, not used for tracking, purpose App Functionality.
