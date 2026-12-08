@@ -10,6 +10,11 @@ notes and files, through Neverblank's backend. The first 20 drafts are free; Nev
 its current status. **`main` is version 1.4** (set 2026-10-11; commit `072681c` says 1.3 in its message, but
 carries 1.4).
 
+**1.5 (build 2) is being prepared** on `feature/v15-free-drafts` (2026-12-08): 20 free drafts plus a
+one-time 10 after the third, the App Store review request, creator referrals (InfluTo), the session
+label and the paywall discount tag — see [`BILLING.md`](BILLING.md). Not on `main`, not uploaded. The
+build number is 2 because the last upload, 1.4, was build 1 (Xcode Organizer archive of 2026-10-11).
+
 **Since 1.2** ([`AI_PIPELINE.md`](AI_PIPELINE.md) §19–20):
 - answers lead with a highlighted answer and never repeat the question — **live** (Fly v20, 2026-10-11);
 - answer instead of asking, `**bold**` shown as a highlight, and the `smart` profile — pushed to the
