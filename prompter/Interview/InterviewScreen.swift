@@ -44,6 +44,8 @@ struct InterviewScreen: View {
     @Environment(EntitlementService.self) private var entitlements: EntitlementService?
     /// The Context note has the keyboard (`TranscriptStripView`).
     @State private var isEditingContext = false
+    /// The milestone thank-you was on screen this session; recorded as seen when the session ends.
+    @State private var showedMilestoneBonus = false
     #if DEBUG
     @State private var isMarkingProblem = false
     @State private var problemNote = ""
@@ -97,6 +99,7 @@ struct InterviewScreen: View {
         #if DEBUG
         LiveLifecycle.event("screen.endSession")
         #endif
+        if showedMilestoneBonus { access?.markMilestoneBonusSeen() }
         model.stop()
         recorder?.end()
         isSessionActive = false
@@ -118,25 +121,36 @@ struct InterviewScreen: View {
     @ViewBuilder
     private var accessStatus: some View {
         if enforcesAccess, let access, !access.isPro {
-            HStack(spacing: 10) {
-                Text(AccessCopy.freeAnswersLeft(remaining: access.areFreeAnswersUsed ? 0 : access.freeAnswersRemaining,
-                                                limit: access.freeAnswerLimit))
-                    .font(InterviewTheme.Font.ui(13, relativeTo: .footnote))
-                    .foregroundStyle(InterviewTheme.Color.muted)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("free-answers-status")
-                Button { access.requestPaywall(.freeAnswersExhausted) } label: {
-                    Text(model.freeAllowanceBlockedAt != nil ? "Upgrade to continue" : "Upgrade")
-                        .font(InterviewTheme.Font.ui(12.5, weight: .semibold, relativeTo: .caption1))
-                        .foregroundStyle(InterviewTheme.Color.onPrimary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(InterviewTheme.Color.primary, in: Capsule())
+            VStack(alignment: .leading, spacing: 6) {
+                // The one-time bonus, said once: shown for the rest of this session, then never again.
+                if let bonus = access.milestoneBonusToAnnounce {
+                    Text(AccessCopy.milestoneBonus(bonus))
+                        .font(InterviewTheme.Font.ui(13, weight: .semibold, relativeTo: .footnote))
+                        .foregroundStyle(InterviewTheme.Color.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("milestone-bonus")
+                        .onAppear { showedMilestoneBonus = true }
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityIdentifier("upgrade-inline")
+                HStack(spacing: 10) {
+                    Text(AccessCopy.freeAnswersLeft(remaining: access.areFreeAnswersUsed ? 0 : access.freeAnswersRemaining,
+                                                    limit: access.freeAnswerLimit))
+                        .font(InterviewTheme.Font.ui(13, relativeTo: .footnote))
+                        .foregroundStyle(InterviewTheme.Color.muted)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("free-answers-status")
+                    Button { access.requestPaywall(.freeAnswersExhausted) } label: {
+                        Text(model.freeAllowanceBlockedAt != nil ? "Upgrade to continue" : "Upgrade")
+                            .font(InterviewTheme.Font.ui(12.5, weight: .semibold, relativeTo: .caption1))
+                            .foregroundStyle(InterviewTheme.Color.onPrimary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(InterviewTheme.Color.primary, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityIdentifier("upgrade-inline")
+                }
             }
         }
     }

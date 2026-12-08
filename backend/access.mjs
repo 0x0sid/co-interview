@@ -23,6 +23,10 @@
 //   once, not per day, not per session, and not an App Store trial. (Raised from 2 to 3 on
 //   2026-09-28 and from 3 to 20 on 2026-12-07; stored usage is kept, so an installation that had
 //   used 3 has 17 left.)
+// - **Milestone bonus, once.** When an installation's `FREE_MILESTONE_AT`-th (3rd) free answer has
+//   been consumed, `FREE_MILESTONE_BONUS` (10) more are added to its allowance — one time per
+//   installation, recorded with its time, never repeated and never taken back. 0 switches it off.
+//   It depends on nothing but that count: not on a rating, a review or anything the user does next.
 // - **Weekly refill, off by default** (`FREE_WEEKLY_REFILL`, 0 = off). When set to N, an installation
 //   that has used its whole allowance is topped back up to N free answers once per 7 days. The clock
 //   starts the first time the server sees the allowance used up; unused refill answers do not
@@ -70,6 +74,9 @@ export function accessLimitsFromEnv(env = process.env) {
   };
   return {
     freeAnswers: number("FREE_ANSWERS", 20),
+    // One-time thank-you: this many extra free answers once `milestoneAt` have been consumed. 0 = off.
+    milestoneBonus: number("FREE_MILESTONE_BONUS", 10),
+    milestoneAt: number("FREE_MILESTONE_AT", 3),
     // 0 = off. N = top an exhausted installation back up to N free answers once per week.
     weeklyRefill: number("FREE_WEEKLY_REFILL", 0),
     freeDetections: number("FREE_MAX_DETECTIONS", 300),
@@ -145,6 +152,9 @@ export class AccessStore {
     // Weekly refill (off by default): bonus credits granted so far, and when the refill clock last moved.
     if (!columns.has("refill_granted")) this.db.exec("ALTER TABLE previews ADD COLUMN refill_granted INTEGER NOT NULL DEFAULT 0");
     if (!columns.has("refill_at")) this.db.exec("ALTER TABLE previews ADD COLUMN refill_at INTEGER");
+    // Milestone bonus: credits granted (once) and when. `bonus_at` set means it can never be granted again.
+    if (!columns.has("bonus_granted")) this.db.exec("ALTER TABLE previews ADD COLUMN bonus_granted INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("bonus_at")) this.db.exec("ALTER TABLE previews ADD COLUMN bonus_at INTEGER");
     return this.db.prepare(
       `UPDATE previews SET
          free_used = CASE WHEN ended_at IS NOT NULL THEN ? ELSE MIN(answers_used, ?) END,
@@ -186,31 +196,46 @@ export class AccessStore {
    */
   applyWeeklyRefill(installationID, limits) {
     if (!(limits.weeklyRefill > 0)) return;
-    const row = this.db.prepare("SELECT free_used, refill_granted, refill_at FROM previews WHERE installation_id = ?").get(installationID);
-    if (!row || (row.free_used ?? 0) < limits.freeAnswers) return;
+    const row = this.db.prepare("SELECT free_used, refill_granted, refill_at, bonus_granted FROM previews WHERE installation_id = ?").get(installationID);
+    // The allowance before any refill: the initial grant plus the one-time milestone bonus.
+    const base = limits.freeAnswers + (row?.bonus_granted ?? 0);
+    if (!row || (row.free_used ?? 0) < base) return;
     const at = this.now();
     if (row.refill_at === null || row.refill_at === undefined) {
       this.db.prepare("UPDATE previews SET refill_at = ? WHERE installation_id = ?").run(at, installationID);
       return;
     }
     if (at - row.refill_at < WEEK_MS) return;
-    const granted = Math.max(row.refill_granted ?? 0, row.free_used - limits.freeAnswers + Math.floor(limits.weeklyRefill));
+    const granted = Math.max(row.refill_granted ?? 0, row.free_used - base + Math.floor(limits.weeklyRefill));
     this.db.prepare("UPDATE previews SET refill_granted = ?, refill_at = ? WHERE installation_id = ?").run(granted, at, installationID);
   }
 
-  /** The allowance in force for an installation: `FREE_ANSWERS` plus any refill credits granted. */
+  /**
+   * The one-time milestone bonus: once `milestoneAt` free answers have been consumed, `milestoneBonus`
+   * more are added. The `bonus_at IS NULL` guard makes it idempotent — one grant per installation,
+   * whatever is called how often, and a later change of the setting never grants a second one.
+   */
+  applyMilestoneBonus(installationID, limits) {
+    if (!(limits.milestoneBonus > 0)) return;
+    this.db.prepare(
+      "UPDATE previews SET bonus_granted = ?, bonus_at = ? WHERE installation_id = ? AND bonus_at IS NULL AND free_used >= ?"
+    ).run(Math.floor(limits.milestoneBonus), this.now(), installationID, limits.milestoneAt);
+  }
+
+  /** The allowance in force: `FREE_ANSWERS`, plus the milestone bonus and any refill credits granted. */
   freeLimit(installationID, limits) {
+    this.applyMilestoneBonus(installationID, limits);
     this.applyWeeklyRefill(installationID, limits);
-    const row = this.db.prepare("SELECT refill_granted FROM previews WHERE installation_id = ?").get(installationID);
-    return limits.freeAnswers + (row?.refill_granted ?? 0);
+    const row = this.db.prepare("SELECT refill_granted, bonus_granted FROM previews WHERE installation_id = ?").get(installationID);
+    return limits.freeAnswers + (row?.refill_granted ?? 0) + (row?.bonus_granted ?? 0);
   }
 
   freeState(installationID, limits) {
     const limit = this.freeLimit(installationID, limits);
-    const row = this.db.prepare("SELECT free_used, uncounted, detections_used FROM previews WHERE installation_id = ?").get(installationID) ?? {};
+    const row = this.db.prepare("SELECT free_used, uncounted, detections_used, bonus_granted FROM previews WHERE installation_id = ?").get(installationID) ?? {};
     const reserved = this.db.prepare("SELECT COUNT(*) AS n FROM reservations WHERE installation_id = ? AND created_at > ?")
       .get(installationID, this.now() - limits.reservationTtlMs).n;
-    return { used: row.free_used ?? 0, uncounted: row.uncounted ?? 0, detections: row.detections_used ?? 0, reserved, limit };
+    return { used: row.free_used ?? 0, uncounted: row.uncounted ?? 0, detections: row.detections_used ?? 0, reserved, limit, bonus: row.bonus_granted ?? 0 };
   }
 
   /**
@@ -408,7 +433,7 @@ export class AccessControl {
       entitlement: ENTITLEMENT,
       app_user_id: installation.appUserID,
       pro: { active: pro.active, expires_at: pro.expiresAt ? new Date(pro.expiresAt).toISOString() : null, verified: pro.source !== "verification_failed" && pro.source !== "unconfigured" },
-      free_answers: { limit: free.limit, used: free.used, remaining },
+      free_answers: { limit: free.limit, used: free.used, remaining, bonus: free.bonus },
       // Kept for app builds from before the two-answer allowance; derived from the same ledger.
       preview: { state: remaining === 0 ? "ended" : free.used > 0 ? "started" : "available", answers_left: remaining },
     };

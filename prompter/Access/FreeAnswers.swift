@@ -13,11 +13,15 @@ struct FreeAnswersRecord: Codable, Equatable, Sendable {
     /// answers ran out; it never opens by itself again (the inline Upgrade stays). It grants nothing,
     /// resets nothing, and the backend never sees it.
     var automaticPaywallSeen = false
+    /// **Presentation only.** The thank-you line for the backend's one-time milestone bonus has been
+    /// shown. It grants nothing: the bonus exists on the backend whether or not this is ever set.
+    var milestoneBonusSeen = false
 
-    init(used: Int = 0, exhaustionLogged: Bool = false, automaticPaywallSeen: Bool = false) {
+    init(used: Int = 0, exhaustionLogged: Bool = false, automaticPaywallSeen: Bool = false, milestoneBonusSeen: Bool = false) {
         self.used = used
         self.exhaustionLogged = exhaustionLogged
         self.automaticPaywallSeen = automaticPaywallSeen
+        self.milestoneBonusSeen = milestoneBonusSeen
     }
 
     /// Tolerant of records saved before a field existed: a missing key keeps its default, so adding
@@ -27,6 +31,7 @@ struct FreeAnswersRecord: Codable, Equatable, Sendable {
         used = try container.decodeIfPresent(Int.self, forKey: .used) ?? 0
         exhaustionLogged = try container.decodeIfPresent(Bool.self, forKey: .exhaustionLogged) ?? false
         automaticPaywallSeen = try container.decodeIfPresent(Bool.self, forKey: .automaticPaywallSeen) ?? false
+        milestoneBonusSeen = try container.decodeIfPresent(Bool.self, forKey: .milestoneBonusSeen) ?? false
     }
 }
 

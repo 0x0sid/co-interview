@@ -46,6 +46,14 @@ never from the package slot. The code also handles Weekly and Lifetime; the offe
 - The count lives **on the backend**, keyed to the installation credential in the Keychain, so deleting
   and reinstalling the app does not reset it (see Identity). Stored usage was kept when the limit was
   raised: an installation that had used 3 has 17 left.
+- **Milestone bonus — once.** When an installation's 3rd free draft has been used, the backend adds
+  **10 more** (`FREE_MILESTONE_BONUS`, `FREE_MILESTONE_AT`; 0 switches it off), so a free user can
+  reach 30. One grant per installation, recorded with its time; reinstalling does not repeat it and
+  changing the setting later never grants a second. The app shows one quiet line on the interview
+  screen for the rest of that session ("Thanks for using Neverblank. 10 more drafts on us."), then
+  never again. **It depends on the count and nothing else** — not on a rating or a review — and that
+  line never mentions either. The App Store review request is a separate thing with its own rules
+  (below); it is asked on Home, not beside the bonus.
 - **Weekly refill — off.** `FREE_WEEKLY_REFILL` (backend, default 0). Set to 3, an installation that has
   used its allowance is topped back up to 3 once per 7 days; the week starts when the server first
   sees the allowance used up, and unused refills do not accumulate.

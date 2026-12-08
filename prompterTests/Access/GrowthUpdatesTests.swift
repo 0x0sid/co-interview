@@ -65,6 +65,36 @@ struct GrowthUpdatesTests {
     }
 
     @Test
+    func theMilestoneBonusIsAnnouncedOnceAndNeverNextToAReviewRequest() async {
+        let backend = FakeAccessBackend()
+        let ledger = FreeAnswersLedger.inMemory()
+        let h = AccessControllerTests.make(backend: backend, ledger: ledger)
+        var snapshot = AccessSnapshot.make(freeUsed: 1)
+        backend.snapshots = [.success(snapshot)]
+        await h.controller.bootstrap(backendURL: URL(string: "https://example.invalid")!)
+        #expect(h.controller.milestoneBonusToAnnounce == nil, "no bonus granted yet")
+
+        snapshot.free_answers = .init(limit: 30, used: 3, remaining: 27, bonus: 10)
+        backend.snapshots = [.success(snapshot)]
+        await h.controller.refresh()
+        #expect(h.controller.milestoneBonusToAnnounce == 10)
+        #expect(h.controller.freeAnswerLimit == 30 && h.controller.freeAnswersRemaining == 27, "the bonus is the backend's, inside its limit")
+
+        h.controller.markMilestoneBonusSeen()
+        #expect(h.controller.milestoneBonusToAnnounce == nil)
+        #expect(ledger.load().milestoneBonusSeen, "remembered across launches")
+        #expect(h.controller.freeAnswersRemaining == 27, "saying so changes nothing about the allowance")
+
+        let copy = AccessCopy.milestoneBonus(10).lowercased()
+        #expect(copy.contains("10 more drafts"))
+        for word in ["review", "rate", "rating", "star", "app store"] { #expect(!copy.contains(word), "the bonus line mentions \(word)") }
+
+        // A record saved before the flag existed still reads, with its usage intact.
+        let old = try? JSONDecoder().decode(FreeAnswersRecord.self, from: Data(#"{"used":5,"exhaustionLogged":false,"automaticPaywallSeen":true}"#.utf8))
+        #expect(old?.used == 5 && old?.milestoneBonusSeen == false && old?.automaticPaywallSeen == true)
+    }
+
+    @Test
     func theSessionLabelDefaultsToInterview() {
         #expect(SessionKind.from(stored: nil) == .interview)
         #expect(SessionKind.from(stored: "nonsense") == .interview)

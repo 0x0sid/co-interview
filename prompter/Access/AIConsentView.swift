@@ -93,6 +93,10 @@ enum AccessCopy {
         count == 1 ? "1 free draft remaining" : "\(count) free drafts remaining"
     }
 
+    /// The one-time thank-you when the milestone bonus arrives. It says what was added and nothing
+    /// else: no rating, review or other request belongs beside it.
+    static func milestoneBonus(_ count: Int) -> String { "Thanks for using Neverblank. \(count) more drafts on us." }
+
     /// The quiet locked state once the free answers are used.
     static func freeAnswersUsed(limit: Int) -> String { "\(limit) free drafts used. The transcript keeps going." }
 

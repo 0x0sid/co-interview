@@ -168,6 +168,23 @@ final class AccessController {
         log(.init(name: .freeAnswersExhausted))
     }
 
+    // MARK: - Milestone bonus
+
+    /// The backend added its one-time bonus drafts and this device has not said so yet: how many.
+    /// Nil for Pro (nothing is limited) and once the thank-you has been shown. The bonus itself is the
+    /// backend's (`backend/access.mjs`, "Milestone bonus"); this only decides whether to mention it.
+    var milestoneBonusToAnnounce: Int? {
+        guard !isPro, !record.milestoneBonusSeen, let bonus = server?.free_answers?.bonus, bonus > 0 else { return nil }
+        return bonus
+    }
+
+    /// The thank-you was on screen; it is not shown again.
+    func markMilestoneBonusSeen() {
+        guard !record.milestoneBonusSeen else { return }
+        record.milestoneBonusSeen = true
+        ledger.save(record)
+    }
+
     // MARK: - Paywall and purchase
 
     /// Explicit purchase intent (Upgrade, Subscribe, Settings): opens the paywall every time it is

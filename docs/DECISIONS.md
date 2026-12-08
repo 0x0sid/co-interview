@@ -495,3 +495,13 @@ From the owner's update list. Details are in [`BILLING.md`](BILLING.md).
   offer is set up in App Store Connect, the tag can show that.
 - **Session label:** Sales call, Interview (default) or Meeting, picked on Home above Start; it names
   a new session's header ("Live sales call") and nothing else. Stored in UserDefaults, not per session.
+
+## Milestone bonus: 10 more drafts after the 3rd (2026-12-08)
+
+The owner asked for extra credits in return for a 5-star review. Not built: Apple's guidelines forbid
+rewarding or steering ratings, and the app cannot know whether anyone reviewed. Built instead: a
+one-time **+10 drafts when the 3rd free draft has been used**, granted by the backend to every
+installation that gets there, with a single thank-you line. The review request stays what it was — the
+system sheet, on Home, after the session — and the two are never shown together or worded as linked.
+A new user can therefore use 30 drafts before the paywall; check the cost per Generate against that.
+

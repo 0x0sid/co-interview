@@ -12,6 +12,8 @@ device and, when the user taps Generate, suggests an answer they can read.
 
 - Every new install includes **20 free drafts** (AI answers) in total (not a subscription trial, nothing is
   charged, they do not renew).
+- After the third answered question, 10 more free drafts are added automatically, once per install.
+  Nothing is asked of the user for them.
 - Tap **Start interview**, accept the one-time AI-processing consent, and allow the microphone and speech
   recognition. Ask a question aloud (for example "How would you design a rate limiter?") and tap the
   **Generate** button (the sparkle at the bottom). Repeat with new questions.

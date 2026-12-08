@@ -14,6 +14,9 @@ struct AccessSnapshot: Decodable, Equatable, Sendable {
         let limit: Int
         let used: Int
         let remaining: Int
+        /// The one-time milestone bonus already inside `limit` (10 once the 3rd draft is used), or 0.
+        /// Nil from a backend older than the bonus.
+        var bonus: Int? = nil
     }
     struct Preview: Decodable, Equatable, Sendable {
         /// "available", "started" or "ended".

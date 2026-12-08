@@ -23,13 +23,13 @@ function check(label, condition, detail = "") {
 
 
 // The mechanism is tested with a limit of 2 (pinned here); the deployed default is checked below.
-const limits = { ...accessLimitsFromEnv({}), freeAnswers: 2, freeMaxUncounted: 4, freeRedeliveries: 2 };
+const limits = { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 2, freeMaxUncounted: 4, freeRedeliveries: 2 };
 
 // The deployed defaults, which the app's wording states ("20 free drafts").
 {
   const defaults = accessLimitsFromEnv({});
   check("default: 20 free answers, no weekly refill, 300 free detections, 10 unsuccessful free attempts",
-    defaults.freeAnswers === 20 && defaults.weeklyRefill === 0 && defaults.freeDetections === 300 && defaults.freeMaxUncounted === 10);
+    defaults.freeAnswers === 20 && defaults.weeklyRefill === 0 && defaults.milestoneBonus === 10 && defaults.milestoneAt === 3 && defaults.freeDetections === 300 && defaults.freeMaxUncounted === 10);
   check("default: a page's key may be re-served 8 times (Regenerate, follow-ups, Retry)", defaults.freeRedeliveries === 8);
 }
 
@@ -38,7 +38,7 @@ console.log("three free questions");
 {
   let clock = 5_000_000;
   const now = () => clock;
-  const defaults = { ...accessLimitsFromEnv({}), freeAnswers: 3 };
+  const defaults = { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 3 };
   const store = new AccessStore(":memory:", { now });
   store.migrate(defaults);
   const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: defaults, now });
@@ -67,7 +67,7 @@ console.log("cancellation and concurrency");
 {
   let clock = 7_000_000;
   const now = () => clock;
-  const defaults = { ...accessLimitsFromEnv({}), freeAnswers: 3 };
+  const defaults = { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 3 };
   const store = new AccessStore(":memory:", { now });
   store.migrate(defaults);
   const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: defaults, now });
@@ -112,18 +112,74 @@ console.log("migration to three");
   const now = () => clock;
   const path = ":memory:";
   const store = new AccessStore(path, { now });
-  const old = { ...accessLimitsFromEnv({}), freeAnswers: 2 };
+  const old = { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 2 };
   store.migrate(old);
   const before = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: old, now });
   const c = before.register("8.8.8.8");
   const me = before.authenticate({ headers: { authorization: `Installation ${c.installation_id}.${c.secret}` } });
   for (const key of ["a", "b"]) { const r = await before.authorize(me, "answer", { generationKey: key }); before.settle(r.reservation, { textDelivered: true }); }
   check("under the old limit, 2 used means none left", (await before.describe(me)).free_answers.remaining === 0);
-  const after = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: { ...accessLimitsFromEnv({}), freeAnswers: 3 }, now });
+  const after = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 3 }, now });
   const described = await after.describe(me);
   check("with 3 free, the same installation has 1 left and keeps its history", described.free_answers.used === 2 && described.free_answers.remaining === 1);
   const third = await after.authorize(me, "answer", { generationKey: "c" });
   check("…and its third question is answered", third.allowed);
+}
+
+// The milestone bonus: 10 more, once, when the 3rd free answer has been consumed.
+console.log("milestone bonus");
+{
+  let clock = 9_000_000;
+  const now = () => clock;
+  const make = (overrides = {}) => {
+    const bonusLimits = { ...accessLimitsFromEnv({}), ...overrides };
+    const store = new AccessStore(":memory:", { now });
+    store.migrate(bonusLimits);
+    const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: bonusLimits, now });
+    const c = control.register("5.5.5.5");
+    const me = control.authenticate({ headers: { authorization: `Installation ${c.installation_id}.${c.secret}` } });
+    let n = 0;
+    const ask = async (ending = { textDelivered: true }) => {
+      const r = await control.authorize(me, "answer", { generationKey: `bonus-${n += 1}` });
+      if (r.allowed) control.settle(r.reservation, ending);
+      return r.allowed;
+    };
+    const free = async () => (await control.describe(me)).free_answers;
+    return { ask, free, store, bonusLimits, me, control };
+  };
+
+  const u = make();
+  check("a new installation: 20, no bonus yet", (await u.free()).limit === 20 && (await u.free()).bonus === 0);
+  await u.ask(); await u.ask();
+  await u.ask({ textDelivered: false });                                              // a failure is not a Generate
+  check("two answers and a failure: still no bonus", (await u.free()).bonus === 0 && (await u.free()).limit === 20);
+  await u.ask();
+  const after = await u.free();
+  check("the 3rd successful answer adds 10", after.bonus === 10 && after.limit === 30 && after.used === 3 && after.remaining === 27);
+  for (let i = 0; i < 5; i += 1) { await u.free(); u.store.applyMilestoneBonus(u.me.id, u.bonusLimits); }
+  await u.ask(); await u.ask(); await u.ask();
+  const later = await u.free();
+  check("it is granted once, however often it is asked for or how many more answers follow", later.bonus === 10 && later.limit === 30 && later.used === 6);
+  const raised = new AccessControl({ store: u.store, verify: async () => ({ active: false, expiresAt: null }), limits: { ...u.bonusLimits, milestoneBonus: 50 }, now });
+  check("raising the setting later never grants a second bonus", (await raised.describe(u.me)).free_answers.bonus === 10);
+  let served = 6;
+  while (await u.ask()) served += 1;
+  check("exactly 30 answers are served in all", served === 30 && (await u.free()).remaining === 0);
+
+  const off = make({ milestoneBonus: 0 });
+  for (let i = 0; i < 5; i += 1) await off.ask();
+  check("switched off: no bonus", (await off.free()).bonus === 0 && (await off.free()).limit === 20);
+
+  const pro = make();
+  const proControl = new AccessControl({ store: pro.store, verify: async () => ({ active: true, expiresAt: null }), limits: pro.bonusLimits, now });
+  for (let i = 0; i < 5; i += 1) await proControl.authorize(pro.me, "answer", { generationKey: `pro-${i}` });
+  check("Pro answers do not count towards it", (await pro.free()).bonus === 0 && (await pro.free()).used === 0);
+
+  const both = make({ freeAnswers: 3, weeklyRefill: 3 });
+  while (await both.ask());
+  check("with the refill on, the bonus is used before any refill starts", (await both.free()).used === 13 && (await both.free()).remaining === 0);
+  clock += 7 * 24 * 3_600_000;
+  check("…and the refill then tops up to 3 on top of it", (await both.free()).remaining === 3 && (await both.free()).limit === 16);
 }
 
 // The weekly refill: off by default; when on, an exhausted installation is topped up once a week.
@@ -133,7 +189,7 @@ console.log("weekly refill");
   let clock = 8_000_000;
   const now = () => clock;
   const make = (weeklyRefill) => {
-    const refillLimits = { ...accessLimitsFromEnv({}), freeAnswers: 2, weeklyRefill };
+    const refillLimits = { ...accessLimitsFromEnv({}), milestoneBonus: 0, freeAnswers: 2, weeklyRefill };
     const store = new AccessStore(":memory:", { now });
     store.migrate(refillLimits);
     const control = new AccessControl({ store, verify: async () => ({ active: false, expiresAt: null }), limits: refillLimits, now });
@@ -373,6 +429,7 @@ function startServer() {
       REVENUECAT_SECRET_KEY: "sk_stub",
       REVENUECAT_API_BASE: "http://127.0.0.1:9931",
       FREE_ANSWERS: "2",
+      FREE_MILESTONE_BONUS: "0",
       PRO_CACHE_MS: "0",
       PRO_NEGATIVE_CACHE_MS: "0",
     },
