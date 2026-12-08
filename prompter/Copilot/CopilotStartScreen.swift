@@ -66,6 +66,9 @@ struct CopilotStartScreen: View {
     @Environment(\.layoutMetrics) private var metrics
     /// Which subscription state's Settings badge has been seen (`SettingsBadge`).
     @AppStorage(SettingsBadge.storageKey) private var settingsBadgeSeen = ""
+    /// Sales call, Interview or Meeting — the new session's label (`SessionKind`). Interview by default.
+    @AppStorage(SessionKind.storageKey) private var sessionKindRaw = SessionKind.default.rawValue
+    private var sessionKind: SessionKind { SessionKind.from(stored: sessionKindRaw) }
 
     private var providerConfiguration: ProviderConfiguration { ProviderConfiguration.resolve() }
 
@@ -162,7 +165,7 @@ struct CopilotStartScreen: View {
                     if readiness.canListen || launch.restored != nil {
                         InterviewScreen(
                             mode: .live,
-                            title: launch.restored == nil ? "Live interview" : launch.session.title,
+                            title: launch.restored == nil ? sessionKind.liveTitle : launch.session.title,
                             feed: liveFeed ?? makeLiveFeed(project: launch.fileContext),
                             readiness: readiness,
                             recheckReadiness: {
@@ -397,6 +400,14 @@ struct CopilotStartScreen: View {
         let title = readiness.isListenOnly ? "Start interview (listening only)" : "Start interview"
         let enabled = readiness.canListen && !readiness.isChecking
         return VStack(alignment: .leading, spacing: metrics.isCompact ? 5 : 7) {
+            Picker("Session type", selection: $sessionKindRaw) {
+                ForEach(SessionKind.allCases) { kind in
+                    Text(kind.label).tag(kind.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.bottom, metrics.isCompact ? 3 : 5)
+            .accessibilityIdentifier("session-kind")
             Button {
                 if AIConsent.isGiven() {
                     open(.newLive(context: modelContext, preference: languagePreference))
