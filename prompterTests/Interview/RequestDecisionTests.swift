@@ -211,6 +211,11 @@ struct RequestDecisionTests {
         // The status is metadata for the log; everything the answer is built from must be identical.
         off?.decisionStatus = nil
         shadow?.decisionStatus = nil
+        // Each run is its own request on its own page, so each has its own random generation key
+        // (the free-allowance identity). It is not something a decision could have changed.
+        #expect(off?.generationKey != nil && shadow?.generationKey != nil)
+        off?.generationKey = nil
+        shadow?.generationKey = nil
         #expect(off != nil && off == shadow, "shadow changed the request")
     }
 

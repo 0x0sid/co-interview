@@ -408,7 +408,7 @@ struct StructuredAnswerFlowTests {
         """
         let blocks = AnswerBlock.parsed(from: text)
         #expect(blocks == [.prose("Use a ==guard clause== to return early."),
-                           .code("guard a == b else { return }\n- not a bullet"),
+                           .code("guard a == b else { return }\n- not a bullet", language: "swift"),
                            .prose("- It keeps the happy path unindented.")])
         let answer = InterviewAnswer(version: 1, blocks: blocks, isComplete: true)
         #expect(answer.proseText == "Use a guard clause to return early.\n\nIt keeps the happy path unindented.")
