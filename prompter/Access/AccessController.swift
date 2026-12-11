@@ -94,6 +94,16 @@ final class AccessController {
 
     /// RevenueCat reports `pro` active, or the backend verified it.
     var isPro: Bool { entitlementActive() || server?.pro.active == true }
+
+    // MARK: Pro capabilities (release 1.5)
+
+    /// What the backend says is live. All false until it says otherwise, including offline and on a
+    /// backend older than 1.5 — so no control or paywall row ever claims a feature that isn't there.
+    var capabilities: AccessSnapshot.Capabilities { server?.capabilities ?? .none }
+    /// "up to N answers per interview each day"; nil when the backend did not report one.
+    var perInterviewDailyLimit: Int? { server?.limits?.per_interview_daily }
+    /// The hard daily budget has paused free drafts (the backend says why in the 503 body too).
+    var freeDraftsPaused: Bool { !isPro && server?.free_paused == true }
     /// Free answers per installation. The backend's figure wins once known.
     var freeAnswerLimit: Int { server?.free_answers?.limit ?? FreeAnswersRecord.limit }
     /// Free answers used: the larger of the backend's count and what this device has seen complete,

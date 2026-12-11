@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// One question page: the question bar with its inline `n/N`, the answer, and the Follow-ups link.
 ///
@@ -35,6 +36,14 @@ struct AnswerPageView: View {
     /// What to offer next on this page. Empty while the answer is still being written.
     var followUpActions: [FollowUpActions.Action] = []
     var onFollowUpAction: (FollowUpActions.Action) -> Void = { _ in }
+    /// Release 1.5 (Pro): what the backend has live, and whether this user is locked out of it.
+    /// `.none` (the default) adds nothing, so every existing caller renders exactly as before.
+    var navigator: NavigatorAvailability = .none
+    var onFixAnswer: () -> Void = {}
+    var onSteer: (NavigatorEdit.Direction) -> Void = { _ in }
+    /// Undo after an in-place Fix or steer, while it lasts.
+    var canUndo: Bool = false
+    var onUndo: () -> Void = {}
     let onBeginManualScroll: () -> Void
     let onEndManualScroll: (Range<Int>?) -> Void
     let onResumeFollowing: () -> Void
@@ -98,7 +107,7 @@ struct AnswerPageView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                if !followUpActions.isEmpty, answer?.isComplete == true {
+                if hasChips, answer?.isComplete == true {
                     followUpActionRow
                 }
 
@@ -386,9 +395,19 @@ struct AnswerPageView: View {
     /// Only under a finished answer: offering "make it shorter" against half an answer would be
     /// asking about text that does not exist yet. The row scrolls rather than wraps, so a long
     /// label never pushes the answer around.
+    private var hasChips: Bool { !followUpActions.isEmpty || navigator.showsFix || navigator.showsSteer || canUndo }
+
     private var followUpActionRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                // Undo, while it lasts, comes before everything: it is the one control that is urgent.
+                if canUndo {
+                    proChip(title: "Undo", systemImage: "arrow.uturn.backward", locked: false, identifier: "undo-edit", action: onUndo)
+                }
+                // Fix answer is always first among the chips (release 1.5). Locked for free users.
+                if navigator.showsFix {
+                    proChip(title: "Fix answer", systemImage: "wrench.adjustable", locked: navigator.isLocked, identifier: "fix-answer", action: onFixAnswer)
+                }
                 ForEach(followUpActions) { action in
                     Button { onFollowUpAction(action) } label: {
                         HStack(spacing: 6) {
@@ -406,6 +425,10 @@ struct AnswerPageView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(action.title)
                 }
+                // After the existing chips, never in their place: free users keep the same row.
+                if navigator.showsSteer {
+                    proChip(title: "Where it's going", systemImage: "arrow.triangle.turn.up.right.circle", locked: navigator.isLocked, identifier: "steer-where-going") { onSteer(.whereGoing) }
+                }
             }
             .padding(.vertical, 2)
             // The identifier goes on the row's *content*, not on the ScrollView: a scroll container
@@ -414,6 +437,31 @@ struct AnswerPageView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("follow-up-actions")
         }
+    }
+
+    /// A Pro chip. Locked: a lock icon instead of the feature's icon, and the tap opens the paywall
+    /// (the model decides). The haptic is for the user's own tap only.
+    private func proChip(title: String, systemImage: String, locked: Bool, identifier: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: locked ? "lock.fill" : systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
+            }
+            .foregroundStyle(locked ? InterviewTheme.Color.muted : InterviewTheme.Color.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(InterviewTheme.Color.questionPill, in: Capsule())
+            .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(locked ? "\(title), Pro" : title)
+        .accessibilityHint(locked ? "Opens Neverblank Pro" : "")
+        .accessibilityIdentifier(identifier)
     }
 
     private var followUpsLink: some View {

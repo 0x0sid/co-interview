@@ -15,6 +15,10 @@ protocol InterviewAccessGate: AnyObject {
     func requestAutomaticPaywall(_ trigger: PaywallTrigger) -> AutomaticPaywallOutcome
     /// An answer finished. `counted`: non-empty and not only a clarification or context request.
     func noteAnswerCompleted(counted: Bool)
+    /// Release 1.5: whether this installation is Pro, and what the backend says is live. The server
+    /// checks Pro again on every request; these only decide what to show and whether a tap is locked.
+    var isPro: Bool { get }
+    var capabilities: AccessSnapshot.Capabilities { get }
 }
 
 extension AccessController: InterviewAccessGate {}

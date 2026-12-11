@@ -358,6 +358,9 @@ final class FakeGate: InterviewAccessGate {
     /// Mirrors `AccessController.hasSeenFreeAllowancePaywall` (persisted there; shared here by
     /// reusing the same gate across "meetings").
     var automaticPaywallSeen = false
+    /// Release 1.5: Pro and the backend's capabilities. Free with nothing live unless a test says so.
+    var isPro = false
+    var capabilities: AccessSnapshot.Capabilities = .none
     init(allows: Bool, freeRemaining: Int? = nil) { allowsPaidRequests = allows; self.freeRemaining = freeRemaining }
     func allowsNewAnswer(pending: Int) -> Bool {
         guard let freeRemaining else { return allowsPaidRequests }
@@ -377,7 +380,7 @@ final class FakeGate: InterviewAccessGate {
     }
     func dismissPaywall() { isShowingPaywall = false }
     /// A verified purchase: unlimited from now on.
-    func becomePro() { freeRemaining = nil; allowsPaidRequests = true; isShowingPaywall = false }
+    func becomePro() { freeRemaining = nil; allowsPaidRequests = true; isShowingPaywall = false; isPro = true }
     func noteAnswerCompleted(counted: Bool) {
         completions.append(counted)
         if counted, let left = freeRemaining { freeRemaining = left - 1 }

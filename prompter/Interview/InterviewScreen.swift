@@ -26,6 +26,8 @@ struct InterviewScreen: View {
     /// "End meeting?" — from the ••• menu or the back chevron.
     @State private var isConfirmingEndMeeting = false
     @State private var provenanceToShow: ProvenanceSelection?
+    /// Moves on when an Undo offer expires, so the chip disappears on time without a timer per frame.
+    @State private var undoClock = Date()
     let title: String
     /// What Live can do this session.
     ///
@@ -276,6 +278,23 @@ struct InterviewScreen: View {
                 FollowUpsSheet(question: question)
             }
         }
+        // Release 1.5 (Pro): Fix answer. The sheet only collects which fix; the answer is replaced
+        // in place on the page, with Undo.
+        .sheet(isPresented: $model.isFixSheetPresented) {
+            if let question = model.currentQuestion {
+                FixAnswerSheet(heardQuestion: question.text) { edit in
+                    model.applyEdit(edit, to: question)
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .task(id: model.undoOffer?.replacementAnswerID) {
+            undoClock = Date()
+            guard let offer = model.undoOffer else { return }
+            let wait = offer.expiresAt.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait + 0.05)) }
+            undoClock = Date()
+        }
         #if DEBUG
         .alert("Mark a problem", isPresented: $isMarkingProblem) {
             TextField("What looked wrong? (optional)", text: $problemNote)
@@ -324,6 +343,11 @@ struct InterviewScreen: View {
                         // is a control nobody can see being offered for an answer nobody is reading.
                         followUpActions: index == model.currentIndex ? model.followUpActions : [],
                         onFollowUpAction: { model.generate(action: $0, for: question) },
+                        navigator: index == model.currentIndex ? model.navigator : .none,
+                        onFixAnswer: { model.openFixAnswer() },
+                        onSteer: { model.applyEdit(.steer($0), to: question) },
+                        canUndo: index == model.currentIndex && model.activeUndo(now: undoClock)?.questionID == question.id,
+                        onUndo: { model.undoEdit() },
                         onBeginManualScroll: { model.beginManualScroll(on: question) },
                         onEndManualScroll: { model.endManualScroll(on: question, visibleTokens: $0) },
                         onResumeFollowing: { model.resumeFollowing(on: question) },
@@ -395,6 +419,37 @@ struct InterviewScreen: View {
                     .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
                     .padding(.horizontal, 24)
                     .accessibilityIdentifier("files-processing-notice")
+            }
+            // Release 1.5 (Pro): a quiet line when a Pro action could not run — a cap, too long,
+            // offline. Tap to dismiss. Never a modal.
+            if let notice = model.navigatorNotice {
+                Button { model.dismissNavigatorNotice() } label: {
+                    Text(notice)
+                        .font(InterviewTheme.Font.ui(12, weight: .medium, relativeTo: .caption1))
+                        .foregroundStyle(InterviewTheme.Color.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(InterviewTheme.Color.surface, in: Capsule())
+                        .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
+                .accessibilityHint("Dismisses this message")
+                .accessibilityIdentifier("navigator-notice")
+            }
+            // Ask Next: one slim line above the control bar, right-aligned, never over the answer.
+            if model.showsAskNextPill {
+                AskNextView(
+                    suggestion: model.askNext,
+                    isLocked: model.navigator.isLocked,
+                    isOpen: model.isAskNextPanelOpen,
+                    isPinned: model.isAskNextPinned,
+                    isNew: model.askNextIsNew,
+                    onTapPill: { model.tapAskNextPill() },
+                    onTogglePin: { model.toggleAskNextPin() },
+                    onDismiss: { model.dismissAskNext() }
+                )
             }
             if model.mode == .demo {
                 demoBadge

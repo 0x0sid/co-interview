@@ -70,6 +70,8 @@ enum PaywallTrigger: String, Codable, Sendable {
     case generate
     case settings
     case retry
+    /// A locked Pro control (release 1.5): Fix answer, the steer chip, Ask Next.
+    case proFeature = "pro_feature"
 }
 
 enum PlanKind: String, Codable, Sendable, CaseIterable {

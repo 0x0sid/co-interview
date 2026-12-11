@@ -451,7 +451,7 @@ export const PRODUCT_EVENTS = new Set([
   "trial_started", "trial_30s_consumed", "free_answers_exhausted", "paywall_viewed", "weekly_selected", "monthly_selected",
   "purchase_started", "purchase_completed", "purchase_failed", "purchase_restored", "paywall_dismissed",
 ]);
-const EVENT_FIELDS = { plan: new Set(["weekly", "monthly"]), trigger: new Set(["preview_end", "free_answers_exhausted", "generate", "settings", "retry"]), reason: new Set(["cancelled", "store_error", "network", "pending", "not_entitled", "unavailable"]) };
+const EVENT_FIELDS = { plan: new Set(["weekly", "monthly"]), trigger: new Set(["preview_end", "free_answers_exhausted", "generate", "settings", "retry", "pro_feature"]), reason: new Set(["cancelled", "store_error", "network", "pending", "not_entitled", "unavailable"]) };
 
 /** Validates an event body into a log-safe object, or null. Only enumerated values survive. */
 export function sanitizeEvent(body) {

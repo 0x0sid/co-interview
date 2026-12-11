@@ -23,11 +23,47 @@ struct AccessSnapshot: Decodable, Equatable, Sendable {
         let state: String
         let answers_left: Int
     }
+    /// What this server can do for Pro right now (release 1.5, `backend/tiers.mjs`). Each is true only
+    /// when it is usable, and the paywall lists a feature only while its flag is true. Every flag is
+    /// false when the field is absent (an older backend), so nothing is advertised by default.
+    struct Capabilities: Decodable, Equatable, Sendable {
+        var smarter_model = false
+        var question_repair = false
+        var fix_answer = false
+        var steer = false
+        var ask_next = false
+        var web_search = false
+
+        static let none = Capabilities()
+
+        init() {}
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            smarter_model = try c.decodeIfPresent(Bool.self, forKey: .smarter_model) ?? false
+            question_repair = try c.decodeIfPresent(Bool.self, forKey: .question_repair) ?? false
+            fix_answer = try c.decodeIfPresent(Bool.self, forKey: .fix_answer) ?? false
+            steer = try c.decodeIfPresent(Bool.self, forKey: .steer) ?? false
+            ask_next = try c.decodeIfPresent(Bool.self, forKey: .ask_next) ?? false
+            web_search = try c.decodeIfPresent(Bool.self, forKey: .web_search) ?? false
+        }
+        private enum CodingKeys: String, CodingKey {
+            case smarter_model, question_repair, fix_answer, steer, ask_next, web_search
+        }
+    }
+    /// The limit the paywall quotes ("up to 100 answers per interview each day").
+    struct Limits: Decodable, Equatable, Sendable {
+        let per_interview_daily: Int
+    }
     let entitlement: String
     let app_user_id: String
     let pro: Pro
     var free_answers: FreeAnswers?
     let preview: Preview
+    /// Nil from a backend older than release 1.5: read as `.none`.
+    var capabilities: Capabilities? = nil
+    var limits: Limits? = nil
+    /// True while the backend's hard daily budget has paused free drafts.
+    var free_paused: Bool? = nil
 }
 
 /// The access endpoints of the Neverblank backend. No content ever travels here.

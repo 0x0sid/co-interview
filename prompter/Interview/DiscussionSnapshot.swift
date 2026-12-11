@@ -69,6 +69,10 @@ struct DiscussionSnapshot: Sendable, Equatable, Codable {
     /// This request's generation, for the free-answer ledger. Kept with the snapshot, so Retry — which
     /// re-sends the snapshot — is the same generation and is never charged twice.
     var generationKey: String?
+    /// Release 1.5 (Pro): a Fix answer or steer tap on the page in `actionParent…`. The answer it
+    /// produces replaces that page's answer in place, as a new version, with Undo. Nil for every
+    /// ordinary request — an older saved snapshot decodes with nil.
+    var navigatorEdit: NavigatorEdit?
 
     /// The whole conversation, oldest first — speech only, in the order it was said.
     var allLines: [String] { background + newInput + (provisional.map { [$0] } ?? []) }

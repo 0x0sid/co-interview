@@ -84,6 +84,21 @@ final class InterviewScreenModel {
         /// The page whose free-answer credit this request uses, when it is not its own: a follow-up
         /// action on an answered page. Nil for a page's own requests.
         var sharesCreditWith: UUID? = nil
+        /// Release 1.5: a Fix answer or steer request (Pro). Its answer replaces the page's answer in
+        /// place, it never touches free-draft accounting, and `previousAnswerID` is what Undo restores.
+        var edit: EditRecord? = nil
+    }
+
+    struct EditRecord: Equatable {
+        let previousAnswerID: UUID?
+    }
+
+    /// Undo after a Fix answer or steer replaced an answer: offered for `Navigator.undoWindow` seconds.
+    struct UndoOffer: Equatable {
+        let questionID: UUID
+        let previousAnswerID: UUID
+        let replacementAnswerID: UUID
+        let expiresAt: Date
     }
 
     /// Pages whose free-answer credit is already used. Their key is re-served without charge, so
@@ -222,6 +237,16 @@ final class InterviewScreenModel {
     func attachAccess(_ gate: any InterviewAccessGate) {
         accessGate = gate
         liveFeed?.coordinator.allowsPaidDetection = { [weak gate] in gate?.allowsPaidRequests ?? false }
+        // Release 1.5 (Pro): "Hears it right" — question repair and vocabulary hints — asked each time,
+        // so a purchase or a capability switched off mid-session takes effect at the next Generate.
+        liveFeed?.coordinator.hearsItRight = { [weak gate] in
+            guard let gate else { return false }
+            return gate.isPro && gate.capabilities.question_repair
+        }
+        // The session label (Sales call / Interview / Meeting) the user chose on the start screen.
+        let kind = SessionKind.from(stored: UserDefaults.standard.string(forKey: SessionKind.storageKey)).rawValue
+        sessionKindForNavigator = kind
+        liveFeed?.coordinator.sessionKindForRepair = kind
     }
 
     /// Access was verified: send the held requests, in order, each exactly once.
@@ -441,6 +466,7 @@ final class InterviewScreenModel {
         switch event {
         case .transcriptLine(let line):
             upsert(line)
+            if line.isFinal { scheduleAskNext(after: line) }
 
         case .questionDetected(let question):
             // Live pages are only what the user asked for with Generate; a classifier's guess never
@@ -965,6 +991,190 @@ final class InterviewScreenModel {
         answerPage(question, isRegeneration: !question.answers.isEmpty)
     }
 
+    // MARK: Release 1.5: Fix answer and steer (Pro)
+
+    /// What this screen may offer: from Pro and the backend's capabilities. Demo and tests without a
+    /// gate offer nothing new, so they behave exactly as before.
+    var navigator: NavigatorAvailability {
+        guard let accessGate else { return .none }
+        return NavigatorAvailability(isPro: accessGate.isPro, capabilities: accessGate.capabilities)
+    }
+
+    /// The Fix answer sheet is open for the page on screen.
+    var isFixSheetPresented = false
+    /// Undo for the last in-place replacement, while it lasts. Read with `activeUndo(now:)`.
+    private(set) var undoOffer: UndoOffer?
+    /// A quiet one-line message from a Pro action that could not run (a cap, too long, offline).
+    private(set) var navigatorNotice: String?
+
+    func activeUndo(now: Date = Date()) -> UndoOffer? {
+        guard let undoOffer, undoOffer.expiresAt > now else { return nil }
+        return undoOffer
+    }
+
+    /// The Fix answer chip. Locked for free users: the paywall, nothing sent.
+    func openFixAnswer() {
+        guard navigator.showsFix else { return }
+        if navigator.isLocked { accessGate?.requestPaywall(.proFeature); return }
+        guard currentQuestion?.selectedAnswer?.isComplete == true else { return }
+        isFixSheetPresented = true
+    }
+
+    /// Applies a Fix answer or steer to `question` (the page on screen by default): a new version of
+    /// that page's answer, written by the backend's Pro route, selected when it starts, with Undo.
+    ///
+    /// **Never a free draft**: no generation key is charged, the request is not counted locally, and
+    /// the backend serves it only for Pro. A free user's tap opens the paywall and sends nothing.
+    func applyEdit(_ edit: NavigatorEdit, to question: InterviewQuestion? = nil, now: Date = Date()) {
+        let available = edit.isFix ? navigator.showsFix : navigator.showsSteer
+        guard available else { return }
+        if navigator.isLocked { accessGate?.requestPaywall(.proFeature); return }
+        guard let question = question ?? currentQuestion,
+              let index = questions.firstIndex(where: { $0.id == question.id }),
+              requestByQuestion[question.id] == nil,
+              let answer = question.selectedAnswer, answer.isComplete else { return }
+        if let last = lastGenerateTapAt, now.timeIntervalSince(last) < Self.generateDebounce { return }
+        lastGenerateTapAt = now
+        isFixSheetPresented = false
+        navigatorNotice = nil
+        undoOffer = nil
+        syncSessionNote()
+
+        // The page's own context, as for its chips: everything said so far is background, nothing
+        // spoken is the request, and the answer being changed travels with it.
+        var snapshot = retainedSnapshots[question.id] ?? savedQuestionSnapshot(question)
+        let live = transcriptSnapshot()
+        snapshot.background = live.allLines.isEmpty ? snapshot.allLines : live.allLines
+        snapshot.newInput = []
+        snapshot.provisional = nil
+        snapshot.requestedAction = nil
+        snapshot.interpretation = nil
+        snapshot.decisionStatus = "not asked: navigator"
+        snapshot.actionParentQuestion = question.text
+        snapshot.actionParentAnswer = answer.proseText
+        snapshot.actionParentAnswerVersion = answer.version
+        snapshot.navigatorEdit = edit
+        // Its own key: a Pro route never reads the free-draft ledger, and a key shared with the page
+        // would let a later Retry of the page be mistaken for this edit.
+        snapshot.generationKey = UUID().uuidString
+
+        let requestID = UUID()
+        generations[requestID] = Generation(questionID: question.id, answerID: nil, isRegeneration: true,
+                                            edit: EditRecord(previousAnswerID: question.selectedAnswerID))
+        requestByQuestion[question.id] = requestID
+        pendingSnapshots[requestID] = snapshot
+        generationFailure = nil
+        currentIndex = index
+        enqueue(requestID, trigger: .generate)
+        onPersist?(.now)
+        startNextQueuedRequestIfIdle()
+    }
+
+    /// Restores the answer a Fix or steer replaced. Nothing is deleted: the replacement stays in the
+    /// page's versions, as every regenerated answer does.
+    func undoEdit(now: Date = Date()) {
+        guard let offer = activeUndo(now: now),
+              let index = questions.firstIndex(where: { $0.id == offer.questionID }),
+              questions[index].answers.contains(where: { $0.id == offer.previousAnswerID }) else { return }
+        questions[index].selectedAnswerID = offer.previousAnswerID
+        undoOffer = nil
+        onPersist?(.now)
+    }
+
+    func dismissNavigatorNotice() { navigatorNotice = nil }
+
+    // MARK: Release 1.5: Ask Next (Pro)
+
+    /// The JSON navigator client. The live session's own by default; tests set a fake.
+    var navigatorClientOverride: (any NavigatorClient)?
+    private var navigatorClient: (any NavigatorClient)? { navigatorClientOverride ?? liveFeed?.coordinator.navigatorClient }
+    /// "interview", "sales-call" or "meeting": Ask Next's questions are for the user's side of it.
+    var sessionKindForNavigator = "interview"
+
+    /// The latest suggestion, shown as one slim pill above the control bar. Nil: nothing to show.
+    private(set) var askNext: AskNextSuggestion?
+    /// The panel of up to three questions is open (it opens upward from the pill).
+    var isAskNextPanelOpen = false
+    /// Pinned: a new suggestion does not replace this one until it is unpinned or swiped away.
+    private(set) var isAskNextPinned = false
+    /// A new suggestion arrived and has not been opened: a small dot, never a sound or a haptic.
+    private(set) var askNextIsNew = false
+    private var lastAskNextAt: Date?
+    private var askNextTask: Task<Void, Never>?
+    /// The transcript line count the last suggestion was made from, so silence alone never asks again.
+    private var askNextTranscriptMark = 0
+
+    /// Words that mark an event worth reacting to sooner than a pause (the backend decides the tag).
+    static let askNextEventWords = ["budget", "price", "pricing", "cost", "expensive", "concern", "worried",
+                                    "not sure", "but", "however", "next year", "competitor", "timeline"]
+
+    /// Shown, locked, to free users while Ask Next is live; tapping opens the paywall.
+    var showsAskNextPill: Bool {
+        guard mode == .live, navigator.showsAskNext else { return false }
+        return navigator.isLocked || askNext != nil
+    }
+
+    /// A final line arrived. After a natural pause — or sooner, after an event word — and never sooner
+    /// than the minimum gap since the last suggestion, asks for one. Every new line resets the wait,
+    /// so it only fires once the room goes quiet.
+    private func scheduleAskNext(after line: TranscriptLine) {
+        guard mode == .live, navigator.showsAskNext, !navigator.isLocked, navigatorClient != nil else { return }
+        askNextTask?.cancel()
+        let lowered = line.text.lowercased()
+        let isEvent = Self.askNextEventWords.contains { lowered.contains($0) }
+        let wait = isEvent ? 0.8 : Navigator.askNextPause
+        askNextTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            await self?.requestAskNext()
+        }
+    }
+
+    /// Asks the backend for the next questions now, if the gap and new speech allow. Not private: tests
+    /// call it directly with a fake client and clock.
+    func requestAskNext(now: Date = Date()) async {
+        guard navigator.showsAskNext, !navigator.isLocked, let client = navigatorClient else { return }
+        if let lastAskNextAt, now.timeIntervalSince(lastAskNextAt) < Navigator.askNextMinimumGap { return }
+        let finals = transcript.filter(\.isFinal).map(\.text)
+        guard finals.count > askNextTranscriptMark else { return }
+        lastAskNextAt = now
+        askNextTranscriptMark = finals.count
+        let recent = QuestionLocator.recentText(finals, seconds: 60)
+        let ownContext = [liveFeed?.coordinator.project.instructions ?? "", self.context.note]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let interviewID = liveFeed?.coordinator.sessionID.uuidString ?? ""
+        do {
+            let suggestion = try await client.askNext(transcript: recent, context: ownContext,
+                                                     sessionKind: sessionKindForNavigator, interviewID: interviewID)
+            guard suggestion.tag != nil, !suggestion.questions.isEmpty else { return }
+            guard !isAskNextPinned else { return }
+            askNext = suggestion
+            askNextIsNew = true
+        } catch let error as NavigatorError {
+            // A cap or "too soon" is quiet: no suggestion, and the reason only for a cap.
+            if case .limitReached(let message) = error { navigatorNotice = message }
+            if case .proRequired = error { askNext = nil }
+        } catch {}
+    }
+
+    /// The pill was tapped: the paywall when locked, else the panel opens (and the dot clears).
+    func tapAskNextPill() {
+        if navigator.isLocked { accessGate?.requestPaywall(.proFeature); return }
+        guard askNext != nil else { return }
+        isAskNextPanelOpen.toggle()
+        askNextIsNew = false
+    }
+
+    func toggleAskNextPin() { isAskNextPinned.toggle() }
+
+    /// Swiped away: gone until the next suggestion.
+    func dismissAskNext() {
+        askNext = nil
+        isAskNextPanelOpen = false
+        isAskNextPinned = false
+        askNextIsNew = false
+    }
+
     /// Produces a new version of the current answer. The previous version is kept, not replaced.
     func regenerate() {
         guard let question = currentQuestion else { return }
@@ -1472,8 +1682,16 @@ final class InterviewScreenModel {
         // Counted exactly as the backend settles it: text arrived and it was not a request for input.
         let askedForInput = (answer.need ?? pendingNeeds[requestID]) != nil
         let usable = Self.hasVisibleText(blocks) && !askedForInput
-        settleCredit(generation, usable: usable)
-        if usable { onSuccessfulGenerate?() }
+        if let edit = generation.edit {
+            // A Pro edit: no free-draft accounting, not a "successful Generate" for the review prompt.
+            if let previous = edit.previousAnswerID {
+                undoOffer = UndoOffer(questionID: generation.questionID, previousAnswerID: previous,
+                                      replacementAnswerID: answerID, expiresAt: Date().addingTimeInterval(Navigator.undoWindow))
+            }
+        } else {
+            settleCredit(generation, usable: usable)
+            if usable { onSuccessfulGenerate?() }
+        }
         answer.highlight = highlight
         answer.isComplete = true
         question.answers[answerIndex] = answer
@@ -1512,6 +1730,10 @@ final class InterviewScreenModel {
     private func failAnswer(requestID: UUID, message: String) {
         modelTitles[requestID] = nil
         guard let generation = generations[requestID] else { return }
+        if let edit = generation.edit {
+            failEdit(requestID: requestID, generation: generation, edit: edit, message: message)
+            return
+        }
         // Failed after usable text had arrived: charged, like the backend. Failed before: not.
         settleCredit(generation, usable: deliveredUsableText(requestID))
         if let answerID = generation.answerID,
@@ -1531,6 +1753,41 @@ final class InterviewScreenModel {
             _ = offerAutomaticPaywall(.generate)
         }
     }
+    /// A failed Pro edit leaves the page as it was: an empty replacement is removed and the previous
+    /// answer selected again; text that did arrive stays readable, marked incomplete, with Undo. The
+    /// reason is shown quietly — a cap, too long, offline — never as a modal; a 403 opens the paywall.
+    private func failEdit(requestID: UUID, generation: Generation, edit: EditRecord, message: String) {
+        if let index = questions.firstIndex(where: { $0.id == generation.questionID }) {
+            if let answerID = generation.answerID,
+               let answerIndex = questions[index].answers.firstIndex(where: { $0.id == answerID }) {
+                if deliveredUsableText(requestID) {
+                    questions[index].answers[answerIndex].isComplete = true
+                    questions[index].answers[answerIndex].isIncomplete = true
+                    questions[index].answers[answerIndex].failureMessage = message
+                    if let previous = edit.previousAnswerID {
+                        undoOffer = UndoOffer(questionID: generation.questionID, previousAnswerID: previous,
+                                              replacementAnswerID: answerID, expiresAt: Date().addingTimeInterval(Navigator.undoWindow))
+                    }
+                } else {
+                    questions[index].answers.remove(at: answerIndex)
+                    streamedText[answerID] = nil
+                    questions[index].selectedAnswerID = edit.previousAnswerID ?? questions[index].answers.last?.id
+                }
+            } else if let previous = edit.previousAnswerID {
+                questions[index].selectedAnswerID = previous
+            }
+        }
+        generations[requestID] = nil
+        requestByQuestion[generation.questionID] = nil
+        finishRequest(requestID)
+        if message == CopilotProviderError.proRequiredMessage {
+            accessGate?.requestPaywall(.proFeature)
+        } else {
+            navigatorNotice = message
+        }
+        onPersist?(.now)
+    }
+
     /// A saved page from before keys were kept with the page: a key derived from its stable page id, so
     /// reopening it any number of times always sends the same key. (Its original key was never saved,
     /// so the backend cannot know it was answered; its first request after this change may count once.)

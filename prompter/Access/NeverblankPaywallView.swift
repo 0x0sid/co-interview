@@ -167,12 +167,13 @@ struct NeverblankPaywallView: View {
         case .freeAnswersExhausted: "You've used your \(access.freeAnswerLimit) free drafts. Everything from this interview is saved, and listening continues."
         case .generate, .retry: "Your answer is kept. It will be written as soon as you unlock Pro."
         case .settings: nil
+        case .proFeature: "This is part of Pro. Your free drafts are unchanged."
         }
     }
 
     private var benefits: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Self.benefitLines, id: \.self) { line in
+            ForEach(Self.benefitLines + Self.proFeatureLines(access.capabilities, perInterview: access.perInterviewDailyLimit), id: \.self) { line in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 12, weight: .bold))
@@ -194,6 +195,27 @@ struct NeverblankPaywallView: View {
         "Your interview history, kept on your iPhone",
         "Full Live sessions with Pro",
     ]
+
+    /// The release 1.5 Pro rows, **generated from what the backend says is live** and appended after
+    /// the rows above, which never change. A row appears only while its capability is on, so a
+    /// feature switched off on the server is never advertised. "Unlimited" never appears without the
+    /// per-interview number beside it, and that number is the server's, not a constant.
+    static func proFeatureLines(_ caps: AccessSnapshot.Capabilities, perInterview: Int?) -> [String] {
+        var lines: [String] = []
+        if let perInterview, perInterview > 0 {
+            lines.append("Unlimited interviews · up to \(perInterview) answers per interview each day")
+        }
+        if caps.smarter_model { lines.append("Smarter answers") }
+        if caps.question_repair { lines.append("Hears it right: fixes misheard questions") }
+        switch (caps.fix_answer, caps.steer) {
+        case (true, true): lines.append("Fix answer and Where it's going")
+        case (true, false): lines.append("Fix answer")
+        case (false, true): lines.append("Where it's going")
+        case (false, false): break
+        }
+        if caps.ask_next { lines.append("Ask Next") }
+        return lines
+    }
 
     /// Why no plans are shown. Never a price that did not come from the store.
     private var unavailableMessage: String {

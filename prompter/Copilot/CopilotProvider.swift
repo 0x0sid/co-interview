@@ -66,7 +66,7 @@ struct AnswerRequest: Sendable, Encodable {
         let text: String
     }
 
-    let question: String
+    var question: String
     let projectInstructions: String
     /// A note the speaker typed for this session, sent as reference material. Empty when there is
     /// none. **Never** an instruction channel: the backend frames it as reference, so uploaded or
@@ -82,7 +82,7 @@ struct AnswerRequest: Sendable, Encodable {
     ///
     /// Not a window. A twelve-line cut here meant a fact stated earlier in the same session was
     /// silently absent from the request that asked about it.
-    let recentConversation: [String]
+    var recentConversation: [String]
     /// What this request is being asked to resolve: speech not covered by an earlier request,
     /// oldest first, with the still-in-progress utterance last when there is one.
     ///
@@ -110,6 +110,13 @@ struct AnswerRequest: Sendable, Encodable {
     /// Identifies one generation for the free-answer ledger: the same key on a Retry (the snapshot is
     /// re-sent), a new key for a new Generate, Regenerate or follow-up. Never content.
     var generationKey: String?
+    /// Release 1.5: the interview this belongs to, for the per-interview Pro allowance (the session's
+    /// id, never content). Pro caps count per interview per day.
+    var interviewID: String?
+    /// Release 1.5 (Pro): Fix answer / steer. When set, the request goes to `/v1/navigator/fix` or
+    /// `/v1/navigator/steer` instead of `/v1/copilot/answer`, and streams back the same events.
+    var fix: FixPayload?
+    var steer: SteerPayload?
     let passages: [Passage]
     let language: String
     /// **The language the answer must be written in**: the interview language the user selected, as a
@@ -204,6 +211,9 @@ enum CopilotProviderError: Error, Sendable, Equatable {
     case provider(String)
     /// The backend requires Neverblank Pro for this request.
     case proRequired
+    /// Release 1.5: a refusal with a message meant for the user as is — a Pro cap (429), input too
+    /// long (413), free drafts paused by the daily budget (503), a feature switched off (404).
+    case limited(String)
 
     /// Shown on an answer the backend refused for access. `InterviewScreenModel` recognises it to
     /// offer the paywall rather than a plain retry.
@@ -219,6 +229,7 @@ enum CopilotProviderError: Error, Sendable, Equatable {
         case .transport(let detail): "Network problem: \(detail)"
         case .provider(let detail): "Provider error: \(detail)"
         case .proRequired: Self.proRequiredMessage
+        case .limited(let message): message
         }
     }
 }
@@ -328,6 +339,9 @@ final class BackendCopilotProvider: CopilotProviding, @unchecked Sendable {
         self.init(baseURL: baseURL, authorization: "Bearer \(token)", detectionModelLabel: detectionModelLabel,
                   answerModelLabel: answerModelLabel, session: session)
     }
+
+    /// Release 1.5: the Pro navigator's JSON endpoints, with this provider's own URL and credential.
+    var navigatorClient: BackendNavigatorClient { BackendNavigatorClient(baseURL: baseURL, authorization: authorization) }
 
     init(baseURL: URL, authorization: String, detectionModelLabel: String, answerModelLabel: String, session: URLSession? = nil) {
         self.baseURL = baseURL
@@ -440,8 +454,15 @@ final class BackendCopilotProvider: CopilotProviding, @unchecked Sendable {
                         }
                     }
                     #endif
-                    let (bytes, response) = try await session.bytes(for: makeRequest(path: "v1/copilot/answer", body: body))
-                    try Self.check(response: response, data: nil)
+                    let path = request.fix != nil ? "v1/navigator/fix" : request.steer != nil ? "v1/navigator/steer" : "v1/copilot/answer"
+                    let (bytes, response) = try await session.bytes(for: makeRequest(path: path, body: body))
+                    // A refusal has a small JSON body worth reading: a 429's friendly message, a
+                    // 503's reason. Read at most a few kilobytes of it, never a stream.
+                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        var data = Data()
+                        for try await byte in bytes { data.append(byte); if data.count > 4096 { break } }
+                        try Self.check(response: response, data: data)
+                    }
                     // Server-sent events: `data:` lines carrying one JSON object each.
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
@@ -519,13 +540,31 @@ final class BackendCopilotProvider: CopilotProviding, @unchecked Sendable {
         guard let http = response as? HTTPURLResponse else { return }
         switch http.statusCode {
         case 200..<300: return
-        case 401, 403: throw CopilotProviderError.unauthorized
+        case 401: throw CopilotProviderError.unauthorized
+        // 403 from a Pro-only route (`pro_required`) is a paywall matter, not a credential problem.
+        case 403:
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            throw (json?["error"] as? String) == "pro_required" ? CopilotProviderError.proRequired : CopilotProviderError.unauthorized
         // The free preview is used and this installation is not Pro (backend/access.mjs).
         case 402: throw CopilotProviderError.proRequired
+        case 404:
+            let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            if detail.contains("feature_off") { throw CopilotProviderError.limited(NavigatorError.featureOff.userMessage) }
+            throw CopilotProviderError.provider("HTTP 404")
         case 408, 504: throw CopilotProviderError.timedOut
-        case 429: throw CopilotProviderError.rateLimited
+        // A Pro cap or burst limit carries the backend's own message ("this interview's Pro actions…").
+        case 429:
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if let message = json?["message"] as? String, !message.isEmpty { throw CopilotProviderError.limited(message) }
+            throw CopilotProviderError.rateLimited
+        case 413: throw CopilotProviderError.limited(NavigatorError.tooLarge.userMessage)
         case 503:
             let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            // The hard daily budget paused free drafts: the backend's message says so plainly.
+            if detail.contains("free_paused") {
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                throw CopilotProviderError.limited((json?["message"] as? String) ?? "Free drafts are paused for today. Pro keeps working.")
+            }
             throw CopilotProviderError.unconfigured(detail.contains("provider_unconfigured")
                 ? "The backend has no provider credentials configured"
                 : "The backend is unavailable")

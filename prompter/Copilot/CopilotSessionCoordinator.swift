@@ -210,8 +210,66 @@ final class CopilotSessionCoordinator {
         audio.stop()
     }
 
+    // MARK: Release 1.5 (Pro): hearing the question right
+
+    /// The Pro navigator's JSON client, when answers come from the Neverblank backend. Nil for the
+    /// development fake and an unconfigured build, which then simply do without.
+    var navigatorClient: (any NavigatorClient)? { (provider as? BackendCopilotProvider)?.navigatorClient }
+
+    /// Asked at each Generate and at listening start: whether Pro "Hears it right" is live for this
+    /// user (Pro and the backend's `question_repair` capability). Off unless the screen says so.
+    var hearsItRight: @MainActor () -> Bool = { false }
+    /// "interview", "sales-call" or "meeting", for repair's prompt.
+    var sessionKindForRepair = "interview"
+
+    /// Repairs the latest question in `request` (backend `/v1/navigator/repair`), within
+    /// `Navigator.repairTimeout`. Anything but a confident change — unsure, unchanged, slow, offline,
+    /// refused — leaves the request exactly as it was: repair can delay Generate by at most the
+    /// timeout and can never block it.
+    nonisolated static func repaired(_ request: AnswerRequest, client: any NavigatorClient, sessionKind: String) async -> AnswerRequest {
+        guard let located = QuestionLocator.latestQuestion(in: request.newInput) else { return request }
+        let context = [request.projectInstructions, request.extraContext]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard !context.isEmpty else { return request }      // nothing to check the words against
+        let transcript = QuestionLocator.recentText(request.recentConversation)
+        let interviewID = request.interviewID ?? ""
+        let result: QuestionRepair? = await withTaskGroup(of: QuestionRepair?.self) { group in
+            group.addTask {
+                try? await client.repair(question: located.text, transcript: transcript, context: context,
+                                         sessionKind: sessionKind, interviewID: interviewID)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(Navigator.repairTimeout))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        guard let result, result.changed, !result.unsure,
+              !result.question.isEmpty, result.question != located.text else { return request }
+        var out = request
+        out.newInput[located.index] = result.question
+        if let index = out.recentConversation.lastIndex(of: located.text) { out.recentConversation[index] = result.question }
+        out.question = out.question.replacingOccurrences(of: located.text, with: result.question)
+        return out
+    }
+
     /// Distinctive project vocabulary biases recognition toward the terms this interview will use.
+    ///
+    /// Release 1.5 (Pro, "Hears it right"): the session's own CV, job description and notes are added
+    /// (`VocabularyHints`), on the device only. Without Pro the list is exactly what it was.
     private func projectVocabulary() -> [String] {
+        var result = syntheticVocabulary()
+        if hearsItRight() {
+            let own = VocabularyHints.terms(from: [project.instructions, sessionNote].joined(separator: "\n"))
+            let known = Set(result.map { $0.lowercased() })
+            result = own.filter { !known.contains($0.lowercased()) } + result
+        }
+        return Array(result.prefix(VocabularyHints.maximumTerms))
+    }
+
+    private func syntheticVocabulary() -> [String] {
         guard let synthetic = project as? SyntheticProject else { return [] }
         var seen = Set<String>()
         var result: [String] = []
@@ -574,7 +632,11 @@ final class CopilotSessionCoordinator {
         // With no new speech the request is the tapped action itself, so that is what the card is
         // named until the model reports the title it understood.
         let spoken = discussion.newLines.joined(separator: " ")
-        let question = spoken.isEmpty ? (discussion.requestedAction ?? spoken) : spoken
+        // A Fix answer or steer (release 1.5) has no new speech either: it is about the page's own
+        // question, so that is what the request is named and asked as.
+        let question = spoken.isEmpty
+            ? (discussion.requestedAction ?? (discussion.navigatorEdit != nil ? discussion.actionParentQuestion : nil) ?? spoken)
+            : spoken
         // Everything said up to now is what this request answers, so it is marked consumed and the
         // detection cut-off moves past it. Without this the same speech stayed pending, and the next
         // silence tick classified it and produced a second question for an answer already on screen.
@@ -719,6 +781,9 @@ final class CopilotSessionCoordinator {
 
         request.generationKey = discussion?.generationKey ?? UUID().uuidString
         request.answerLanguage = project.language.identifier
+        request.interviewID = sessionID.uuidString
+        request.fix = discussion?.navigatorEdit?.fixPayload
+        request.steer = discussion?.navigatorEdit?.steerPayload
         generationQueue.append(version.id)
         pumpQueue(request: request, versionID: version.id, passages: passages)
     }
@@ -766,8 +831,18 @@ final class CopilotSessionCoordinator {
         let wantsProviderMessages = request.captureProviderMessages
         #endif
 
-        let stream = provider.generate(request)
+        let provider = self.provider
+        // Release 1.5 (Pro): an ordinary Generate's question is repaired first, when "Hears it right"
+        // is live. Never a tapped chip, Fix answer or steer: those are not speech.
+        let repairClient = (request.requestedAction == nil && request.fix == nil && request.steer == nil
+            && !request.newInput.isEmpty && hearsItRight()) ? navigatorClient : nil
+        let sessionKind = sessionKindForRepair
         generationTasks[versionID] = Task { [weak self] in
+            var request = request
+            if let repairClient {
+                request = await Self.repaired(request, client: repairClient, sessionKind: sessionKind)
+            }
+            let stream = provider.generate(request)
             var assembler = StreamingAnswerAssembler()
             var citedIDs: [String] = []
             do {
