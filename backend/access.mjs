@@ -86,6 +86,8 @@ export function accessLimitsFromEnv(env = process.env) {
     proCacheMs: number("PRO_CACHE_MS", 60_000),
     negativeCacheMs: number("PRO_NEGATIVE_CACHE_MS", 15_000),
     installsPerHourPerIP: number("INSTALLS_PER_HOUR_PER_IP", 10),
+    // Added 2026-12-11 (release 1.5 anti-spam): a daily ceiling per address, beside the hourly one.
+    installsPerDayPerIP: number("INSTALLS_PER_DAY_PER_IP", 30),
   };
 }
 
@@ -361,12 +363,16 @@ export class AccessControl {
     return this.store.authenticate(credential.slice(0, dot), credential.slice(dot + 1));
   }
 
-  /** Rate-limited per client address, in memory: a restart only forgets the throttle, not access. */
+  /**
+   * Rate-limited per client address, per hour and per day, in memory: a restart only forgets the
+   * throttle, not access.
+   */
   register(clientIP) {
-    const hour = 3_600_000;
+    const hour = 3_600_000, day = 24 * hour;
     const at = this.now();
-    const recent = (this.installsByIP.get(clientIP) ?? []).filter((t) => at - t < hour);
-    if (recent.length >= this.limits.installsPerHourPerIP) return null;
+    const recent = (this.installsByIP.get(clientIP) ?? []).filter((t) => at - t < day);
+    if (recent.filter((t) => at - t < hour).length >= this.limits.installsPerHourPerIP) return null;
+    if (recent.length >= (this.limits.installsPerDayPerIP ?? Infinity)) return null;
     recent.push(at);
     this.installsByIP.set(clientIP, recent);
     if (this.installsByIP.size > 10_000) this.installsByIP.clear();
