@@ -31,6 +31,19 @@ enum SessionKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The start screen's primary button, which follows the picker (owner, 2026-12-11): "Start sales
+    /// call", not "Start interview", when a sales call is selected.
+    var startTitle: String {
+        switch self {
+        case .salesCall: "Start sales call"
+        case .interview: "Start interview"
+        case .meeting: "Start meeting"
+        }
+    }
+
+    /// The button while speech is unavailable and the session can only listen.
+    var startTitleListeningOnly: String { "\(startTitle) (listening only)" }
+
     static func from(stored raw: String?) -> SessionKind {
         raw.flatMap(SessionKind.init(rawValue:)) ?? .default
     }

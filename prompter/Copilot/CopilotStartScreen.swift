@@ -397,7 +397,7 @@ struct CopilotStartScreen: View {
 
     /// The one primary action on the screen, with what Live can do right now under it.
     private var startInterview: some View {
-        let title = readiness.isListenOnly ? "Start interview (listening only)" : "Start interview"
+        let title = readiness.isListenOnly ? sessionKind.startTitleListeningOnly : sessionKind.startTitle
         let enabled = readiness.canListen && !readiness.isChecking
         return VStack(alignment: .leading, spacing: metrics.isCompact ? 5 : 7) {
             Picker("Session type", selection: $sessionKindRaw) {

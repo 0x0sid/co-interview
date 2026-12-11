@@ -99,6 +99,11 @@ struct GrowthUpdatesTests {
         #expect(SessionKind.from(stored: nil) == .interview)
         #expect(SessionKind.from(stored: "nonsense") == .interview)
         #expect(SessionKind.interview.liveTitle == "Live interview", "the default header is unchanged")
+        // The start button follows the picker (2026-12-11); the default stays "Start interview".
+        #expect(SessionKind.salesCall.startTitle == "Start sales call")
+        #expect(SessionKind.interview.startTitle == "Start interview")
+        #expect(SessionKind.meeting.startTitle == "Start meeting")
+        #expect(SessionKind.meeting.startTitleListeningOnly == "Start meeting (listening only)")
         #expect(SessionKind.from(stored: "sales-call").liveTitle == "Live sales call")
         #expect(SessionKind.allCases.map(\.label) == ["Sales call", "Interview", "Meeting"])
     }

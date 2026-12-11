@@ -1,9 +1,10 @@
 import XCTest
 
 extension XCUIApplication {
-    /// "Start interview" or "Start interview (listening only)" — present only on Neverblank's home.
+    /// "Start interview", "Start sales call" or "Start meeting" (it follows the session type), with
+    /// " (listening only)" when speech is unavailable — present only on Neverblank's home.
     var startInterviewButton: XCUIElement {
-        buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start interview'")).firstMatch
+        buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start interview' OR label BEGINSWITH 'Start sales call' OR label BEGINSWITH 'Start meeting'")).firstMatch
     }
 
     /// Neverblank opens directly on its home screen, with no entry step. True once it is showing.
