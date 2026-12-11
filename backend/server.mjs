@@ -37,6 +37,8 @@ import {
 import { costUSD } from "./providers/typesafe.mjs";
 import { AccessStore, AccessControl, accessLimitsFromEnv, makeRevenueCatVerifier, sanitizeEvent, ENTITLEMENT } from "./access.mjs";
 import { REVIEW_SCHEMA, buildReviewMessages, finalizeReview, reviewInput, scorable } from "./review.mjs";
+import { SmartUsage, resolveTiers, tierSettingsFromEnv } from "./tiers.mjs";
+import { FOLLOWUPS_SCHEMA, buildFollowupsMessages, fakeFollowups, finalizeFollowups, followupsInput } from "./followups.mjs";
 
 /**
  * Loads `backend/.env` into `process.env` if it exists.
@@ -186,7 +188,14 @@ function storeDiagnostics(requestID, payload) {
 }
 
 const operatorConfig = operatorOverridesFromEnv();
-const baseConfig = resolveConfig({ operator: operatorConfig });
+// Free and Pro answer models (tiers.mjs). `baseConfig` is the free tier: with MODEL_FREE unset it is
+// exactly the operator's configuration, as before. `tiers.pro` is null unless MODEL_PRO is usable.
+const tierSettings = tierSettingsFromEnv();
+const tiers = resolveTiers({ operator: operatorConfig, settings: tierSettings });
+const baseConfig = tiers.free;
+if (tierSettings.modelPro && !tiers.smarterModel) {
+  console.log(`  MODEL_PRO not used: ${tiers.proProblem}. Pro answers use ${baseConfig.answer_model_id}; smarter_model=false.`);
+}
 const keyFor = (provider) => (provider === "openrouter" ? OPENROUTER_API_KEY : OPENAI_API_KEY);
 const providerMode = FAKE ? "fake" : keyFor(baseConfig.text_provider) ? "configured" : "unconfigured";
 
@@ -226,6 +235,44 @@ const revenueCatVerifier = makeRevenueCatVerifier({
   baseURL: process.env.REVENUECAT_API_BASE || undefined,
 });
 const access = new AccessControl({ store: accessStore, verify: revenueCatVerifier, limits: accessLimits });
+// Smarter-model calls per installation per UTC day, in the same durable database.
+const smartUsage = new SmartUsage(accessStore.db);
+
+/** What this server can do for Pro right now. The app advertises only what is true here. */
+function capabilities() {
+  return { smarter_model: tiers.smarterModel, followup_drill: tierSettings.followupDrill };
+}
+
+/** `/v1/access`: the allowance and entitlement (access.mjs), plus capabilities and today's smart usage. */
+async function describeAccess(installation, options) {
+  const described = await access.describe(installation, options);
+  described.capabilities = capabilities();
+  if (tiers.smarterModel) {
+    const used = smartUsage.used(installation.id);
+    described.smarter_answers = { daily_limit: tierSettings.proSmartDailyCap, used_today: used, remaining_today: Math.max(0, tierSettings.proSmartDailyCap - used) };
+  }
+  return described;
+}
+
+/**
+ * The model configuration for one Pro (or operator) call: the smarter model while today's cap allows,
+ * else the free model. A taken call is given back when the response ends with no text delivered.
+ */
+function proTierFor(caller, response) {
+  if (!tiers.pro || !caller?.installation) return baseConfig;
+  const day = smartUsage.take(caller.installation.id, tierSettings.proSmartDailyCap);
+  const meta = (response.meta ??= {});
+  if (!day) { meta.model_tier = "pro_capped"; return baseConfig; }
+  meta.model_tier = "smart";
+  const giveBack = () => {
+    if (meta.smartSettled) return;
+    meta.smartSettled = true;
+    if (!((meta.textChars ?? 0) > 0) && !meta.followupsDelivered) smartUsage.release(caller.installation.id, day);
+  };
+  response.on("finish", giveBack);
+  response.on("close", giveBack);
+  return tiers.pro;
+}
 
 /** The address a client connected from, for the installation throttle only. Never stored. */
 function clientAddress(request) {
@@ -701,9 +748,9 @@ function safetyIdentifier(projectID) {
 }
 
 /** Resolves the configuration for one request, honouring development overrides when enabled. */
-function configFor(body) {
+function configFor(body, tierConfig = baseConfig) {
   const request = body.config && typeof body.config === "object" ? { ...body.config } : {};
-  if (!Object.keys(request).length) return baseConfig;
+  if (!Object.keys(request).length) return tierConfig;
   return resolveConfig({ operator: operatorConfig, request, allowRequestOverrides: ALLOW_REQUEST_OVERRIDES });
 }
 
@@ -1324,6 +1371,76 @@ async function handleReview(request, response, caller) {
   }
 }
 
+/**
+ * Follow-up drill (followups.mjs): two likely follow-up questions for a prepared story.
+ *
+ * **Pro only, decided here.** The entitlement is checked server-side for the installation's own
+ * RevenueCat id; anything else gets 403. It never reserves, consumes or even reads a free draft —
+ * a non-Pro caller is refused before the ledger is touched. Uses the smarter model within the daily
+ * cap, else the free model.
+ */
+async function handleFollowups(request, response, caller) {
+  const meta = (response.meta ??= {});
+  if (!tierSettings.followupDrill) return send(response, 404, { error: "feature_off" });
+  const body = await readBody(request);
+  let input;
+  try {
+    input = followupsInput(body);
+  } catch (error) {
+    return send(response, error.statusCode ?? 400, { error: String(error.message) });
+  }
+  if (caller?.installation) {
+    const pro = await access.pro(caller.installation);
+    meta.basis = pro.active ? "pro" : "refused";
+    if (!pro.active) return send(response, 403, { error: "pro_required", entitlement: ENTITLEMENT, reason: "pro_feature" });
+  } else {
+    meta.basis = "operator";
+  }
+  const config = proTierFor(caller, response);
+  if (FAKE) {
+    meta.outcome = "done";
+    meta.followupsDelivered = true;
+    return send(response, 200, fakeFollowups(input));
+  }
+  if (config.text_provider !== "openrouter") return send(response, 503, { error: "followups_unavailable" });
+  const apiKey = keyFor(config.text_provider);
+  if (!apiKey) return send(response, 503, { error: "provider_unconfigured" });
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  request.on("close", () => controller.abort());
+  try {
+    let outcome = await openrouter.structured({
+      apiKey, base: OPENROUTER_BASE, config, messages: buildFollowupsMessages(input),
+      schema: FOLLOWUPS_SCHEMA, schemaName: "likely_followups", modelID: config.answer_model_id,
+      maxTokens: 400, order: config.answer_provider_order, signal: controller.signal,
+    });
+    // The smarter model failed: one attempt on the free model, as for answers.
+    if (!outcome.ok && config !== baseConfig && !controller.signal.aborted) {
+      meta.model_tier = "smart_fallback";
+      outcome = await openrouter.structured({
+        apiKey, base: OPENROUTER_BASE, config: baseConfig, messages: buildFollowupsMessages(input),
+        schema: FOLLOWUPS_SCHEMA, schemaName: "likely_followups", modelID: baseConfig.answer_model_id,
+        maxTokens: 400, order: baseConfig.answer_provider_order, signal: controller.signal,
+      });
+    }
+    if (!outcome.ok) {
+      meta.outcome = "error";
+      return send(response, outcome.status === 429 ? 429 : 502, { error: "provider_error", detail: outcome.message });
+    }
+    const result = finalizeFollowups(outcome.result, input);
+    meta.outcome = result.followups.length ? "done" : "done_empty";
+    meta.followupsDelivered = result.followups.length > 0;
+    send(response, 200, result);
+  } catch (error) {
+    meta.outcome = "error";
+    if (controller.signal.aborted) return send(response, 504, { error: "timeout_or_cancelled" });
+    send(response, 502, { error: "provider_error", detail: String(error).slice(0, 300) });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function handleDecide(request, response, caller) {
   const body = await readBody(request);
   if (decisionConfig.mode === "off") return send(response, 200, { mode: "off", apply: false, eligible: false });
@@ -1383,6 +1500,8 @@ async function handleAnswer(request, response, caller) {
   // The app keeps this key with the request's snapshot, so a Retry is the same generation.
   const generationKey = typeof body.generationKey === "string" ? body.generationKey.slice(0, 80) : undefined;
   if (!(await admit(caller, "answer", response, { generationKey }))) return;
+  // Pro gets the smarter model (within the daily cap); free and operator calls the free model.
+  const tierConfig = response.meta?.basis === "pro" ? proTierFor(caller, response) : baseConfig;
   if (FAKE) {
     startSSE(response);
     return streamFakeAnswer(response, body);
@@ -1390,7 +1509,7 @@ async function handleAnswer(request, response, caller) {
 
   let config;
   try {
-    config = configFor(body);
+    config = configFor(body, tierConfig);
   } catch (error) {
     if (error instanceof ConfigurationError) return send(response, 400, { error: "configuration_error", detail: error.message });
     throw error;
@@ -1631,6 +1750,7 @@ const server = createServer(async (request, response) => {
     if (meta.basis) fields.push(`basis=${meta.basis}`);
     if (ending ?? meta.outcome) fields.push(`outcome=${ending ?? meta.outcome}`);
     if (meta.credit) fields.push(`free_credit=${meta.credit}`);
+    if (meta.model_tier) fields.push(`model=${meta.model_tier}`);
     console.log(`[${requestID}] ${request.method} ${url.pathname} -> ${response.statusCode} ${Date.now() - started}ms${fields.length ? " " + fields.join(" ") : ""}`);
   };
   // One tick later, so a free answer's settlement (registered by the gate) is already in `meta`.
@@ -1650,6 +1770,14 @@ const server = createServer(async (request, response) => {
         profile: baseConfig.profile,
         detectionModel: FAKE ? "fake" : baseConfig.detection_model_id,
         answerModel: FAKE ? "fake" : baseConfig.answer_model_id,
+        // Model tiers (tiers.mjs): names and settings only. `pro_problem` says why MODEL_PRO is unused.
+        tiers: {
+          model_free: baseConfig.answer_model_id,
+          model_pro: tiers.pro?.answer_model_id ?? null,
+          pro_problem: tiers.proProblem,
+          pro_smart_daily_cap: tierSettings.proSmartDailyCap,
+          capabilities: capabilities(),
+        },
         // Capability, not a credential: the app asks this before offering to send attachments.
         provider_configured: providerMode !== "none",
         answer_accepts_images: FAKE ? false : acceptsImages(baseConfig.answer_model_id),
@@ -1673,12 +1801,12 @@ const server = createServer(async (request, response) => {
     if (!caller) return send(response, 401, { error: "unauthorized" });
 
     if (caller.installation && url.pathname === "/v1/access" && request.method === "GET") {
-      return send(response, 200, await access.describe(caller.installation, { refresh: url.searchParams.get("refresh") === "1" }));
+      return send(response, 200, await describeAccess(caller.installation, { refresh: url.searchParams.get("refresh") === "1" }));
     }
     // Older app builds report the end of the 30-second preview here. Listening time no longer limits
     // anything, so this changes nothing and answers with the current allowance.
     if (caller.installation && url.pathname === "/v1/preview/end" && request.method === "POST") {
-      return send(response, 200, await access.describe(caller.installation));
+      return send(response, 200, await describeAccess(caller.installation));
     }
     // Product events: enumerated names and values only. The line carries no installation id, no
     // address and no content (the request log line above carries only a random request id).
@@ -1743,6 +1871,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/v1/copilot/decide") return await handleDecide(request, response, caller);
     if (url.pathname === "/v1/copilot/answer") return await handleAnswer(request, response, caller);
     if (url.pathname === "/v1/copilot/review") return await handleReview(request, response, caller);
+    if (url.pathname === "/v1/followups/suggest") return await handleFollowups(request, response, caller);
     send(response, 404, { error: "not_found" });
   } catch (error) {
     const statusCode = error?.statusCode ?? 500;
@@ -1802,6 +1931,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  decisions: ${decisionConfig.mode} (${decisionConfig.modeReason})${decisionConfig.mode === "off" ? "" : `  via=${decisionConfig.transport}  model=${decisionConfig.model}${decisionConfig.activeDecisions.length ? `  active=[${decisionConfig.activeDecisions}]` : ""}`}`);
   if (!FAKE && providerMode === "configured") {
     console.log(`  models:   detection=${baseConfig.detection_model_id} answer=${baseConfig.answer_model_id} reasoning_enabled=${baseConfig.reasoning_enabled}`);
+    console.log(`  tiers:    free=${baseConfig.answer_model_id} pro=${tiers.pro?.answer_model_id ?? "(free model)"} smart_daily_cap=${tierSettings.proSmartDailyCap} followup_drill=${tierSettings.followupDrill}`);
     if (baseConfig.text_provider === "openrouter") {
       console.log(`  routes:   detection=[${baseConfig.detection_provider_order}] answer=[${baseConfig.answer_provider_order}] fallback=${baseConfig.fallback_model_id} [${baseConfig.fallback_provider_order}]`);
     }
