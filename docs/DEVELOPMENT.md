@@ -138,3 +138,57 @@ App Review notes: [`APP_REVIEW.md`](APP_REVIEW.md).
   claim on the project directory, seen after a disk-full episode. Building a copy of the tree
   (`rsync -a --exclude .git … /tmp/buildcopy/`) works; a logout or reboot clears it.
 - **Incremental builds have reported false passes.** For a load-bearing check, clean first.
+
+## Release 1.5 additions (2026-12-12)
+
+The sections above are unchanged; these notes come from the 1.5 (build 3) work.
+
+**New files.** Backend: `backend/limits.mjs` (caps, burst, spend breaker, cost log), `backend/repair.mjs`
+(question repair: offline matcher plus model check), `backend/navigator.mjs` (Fix answer, steer, Ask
+Next, the search request shape), `backend/test/navigator-test.mjs`, `backend/tools/compare-models.mjs`.
+App: `prompter/Interview/Navigator.swift` (types, availability, the JSON client),
+`FixAnswerSheet.swift`, `AskNextView.swift`, `prompter/Speech/VocabularyHints.swift`, and
+`prompterTests/Interview/NavigatorTests.swift`. `backend/followups.mjs` and the Follow-up drill's
+`/v1/followups/suggest` were removed (superseded by Ask Next).
+
+**Trying the Pro features locally.** Every feature flag is off by default. Against a local backend:
+
+```bash
+cd backend
+COINTERVIEW_FAKE=1 FEATURE_QUESTION_REPAIR=1 FEATURE_FIX_ANSWER=1 FEATURE_STEER=1 FEATURE_ASK_NEXT=1 \
+  MODEL_PRO=<a model in capabilities.mjs> node server.mjs
+```
+
+The fake answers stream as usual; `COINTERVIEW_FAKE_COST_USD` gives each fake call a cost (to trip the
+budget breaker) and `COINTERVIEW_FAKE_REPAIR_DELAY_MS` makes repair's model step slow (to test its 1 s
+limit). Settings and defaults: `backend/config.example.env`, section "Pro features, caps and spend
+protection".
+
+**Comparing Pro models.** `backend/tools/compare-models.mjs` sends the same five CV-and-question prompts
+to each model and reports time to first token, total time and cost per call. It needs
+`OPENROUTER_API_KEY` in its own environment; never put the key on the command line where it lands in
+shell history, never commit its output with the key in it.
+
+**Tests: the phone versus the simulator.** The full serial suite on the iPhone
+(`-only-testing:prompterTests -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1`)
+has, besides the three known stale tests, **15 failures that are not bugs**: `InfoPlistConfigurationTests`
+and `EditorToolbarRemovalTests` read the project's own files (`Info.plist`, `project.pbxproj`, the
+xcconfigs, an editor source file) from the Mac's disk, which a phone cannot reach. Run those two suites on
+a simulator; they pass there. `twoFreeAnswersThenNoneAndNoAutomaticPaywall` waits at most 2 s for a
+background event and can time out under full-suite load on the phone; it passes alone and with its suite.
+
+**Simulator.** This Mac had no simulator device; one was created for tests:
+`xcrun simctl create "Neverblank Tests" "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-26-5`.
+
+**Version.** 1.5 is the first version whose build number is not 1: `CURRENT_PROJECT_VERSION` is 3 (builds
+1 and 2 of 1.5 were made and not uploaded). The rule in "Release" above — build 1 for a new version —
+still holds for later versions.
+
+**Disk.** A Release archive from a clean checkout needs several GB. Keep at least 15 GB free before
+archiving; a full disk corrupted the Xcode build database once. Clearing this project's DerivedData and
+`~/Library/Caches/com.apple.dt.Xcode` / `org.swift.swiftpm` is safe (they are rebuilt); keep
+`iOS DeviceSupport` (needed to run on the phone) and the archives.
+
+**Xcode's recommended settings.** Xcode offers to add `STRING_CATALOG_GENERATE_SYMBOLS = YES` to the
+project. The app has no String Catalogs, so it changes nothing; it is not committed. Revert it if it
+appears (`git checkout -- co-interview.xcodeproj/project.pbxproj`) so the tree is clean before archiving.

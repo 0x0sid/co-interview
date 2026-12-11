@@ -36,3 +36,39 @@ device and, when the user taps Generate, suggests an answer they can read.
 - No advertising, no tracking.
 
 **Contact:** [name, email, phone]
+
+---
+
+## Release 1.5 (3): additions to the notes (2026-12-12)
+
+The notes above are unchanged for everything that was already there. Add the following for 1.5; it
+describes features that are **on only when the backend's flags are on**. Before submitting, check
+`GET /v1/access` on the production backend and leave out any item whose capability is `false`: the app
+hides those rows on the paywall and shows nothing for them, so a reviewer would not find them.
+
+**Start button.** The button on Home follows the session type picked above it: **Start interview**,
+**Start sales call** or **Start meeting**. All three open the same Live session.
+
+**Neverblank Pro features (1.5).** With the Sandbox subscription active:
+
+- **Fix answer**: the first chip under a finished answer. It offers three fixes: *Wrong question* (edit
+  the heard question, then answer it), *Discussion moved on*, and *Wrong detail* (too generic / wrong
+  fact about me / wrong tone). The answer is replaced in place, and **Undo** appears for about five
+  seconds.
+- **Where it's going**: a chip after the existing ones; it adapts the answer to the last minute or so of
+  conversation.
+- **Ask Next**: a slim pill above the Generate button, after a pause in the conversation, with up to
+  three questions the user could ask; each shows the words it is based on. Tap to open, pin, or swipe it
+  away.
+- **Hears it right**: before Generate, a misheard technical term in the question is corrected from the
+  user's own notes (for example "Cubanity" → "Kubernetes"). Silent; the answer shows the corrected
+  question as its title.
+- **Smarter answers**: Pro answers use a larger model.
+
+Without Pro these controls are shown with a lock, and a tap opens the subscription screen. Nothing new
+uses a free draft, and the free drafts and existing chips are unchanged.
+
+**Data and AI processing (1.5).** These features send the same kind of text Generate already sends
+(transcript text, the user's note and attached-file text) to the same backend and AI provider, only
+during a Live session, which cannot be started before the one-time AI-processing consent. Audio is still
+not recorded or uploaded; the new vocabulary hints are applied to the on-device recognizer only.

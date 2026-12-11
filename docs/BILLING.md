@@ -177,3 +177,72 @@ App Privacy declaration: *Product Interaction* and *Purchases* collected and lin
 id, not used for tracking; *User Content* (transcript text, notes, file excerpts) collected for app
 functionality and sent to the AI provider, not stored by the backend. With creator referrals on, add
 *Identifiers › Device ID*: not linked to the user, not used for tracking, purpose App Functionality.
+
+## Release 1.5 Pro features, caps and spend protection (2026-12-12)
+
+Everything above still applies. Free keeps exactly what it had: Generate, the free drafts, the milestone
+bonus, the review request, the paywall and the existing chips. Everything below is **Pro only**, checked
+by the backend on every request (`neverblank_pro` from RevenueCat, for the installation's own `nb_` id),
+and none of it reserves, reads or uses a free draft.
+
+**What Pro adds.** Each has its own capability flag in `GET /v1/access › capabilities`, off by default,
+switched on from Fly (`backend/config.example.env`):
+
+| Capability | Flag | Endpoint | What it is |
+| --- | --- | --- | --- |
+| `smarter_model` | `MODEL_PRO` set to a registered model | `/v1/copilot/answer` | Pro Generate and Pro chip taps use `MODEL_PRO`, falling back to `MODEL_FREE` before any text |
+| `question_repair` | `FEATURE_QUESTION_REPAIR` | `/v1/navigator/repair` | Fixes misheard terms from the user's own CV/JD/notes; also enables on-device vocabulary hints |
+| `fix_answer` | `FEATURE_FIX_ANSWER` | `/v1/navigator/fix` | Wrong question / moved on / wrong detail |
+| `steer` | `FEATURE_STEER` | `/v1/navigator/steer` | "Where it's going" |
+| `ask_next` | `FEATURE_ASK_NEXT` | `/v1/navigator/suggest` | Up to 3 questions the user could ask, grounded in the transcript |
+| `web_search` | `FEATURE_WEB_SEARCH` (+ a provider) | `/v1/navigator/search` | Interface only in 1.5: always `false`, the route answers 404 `feature_off` |
+
+Every navigator route answers **401** without a credential, **403** `pro_required` for non-Pro, **404**
+`feature_off` while its flag is off, **413** for oversized input and **429** `limit_reached` past a cap.
+
+**The paywall advertises only what is live.** Rows are generated from the flags, after the existing
+rows, in this order: "Unlimited interviews · up to N answers per interview each day" (N is
+`limits.per_interview_daily` from the server, never a constant), "Smarter answers", "Hears it right:
+fixes misheard questions", "Fix answer and Where it's going" (or only the one that is on), "Ask Next".
+"Unlimited" never appears without the per-interview number.
+
+**Caps** (`backend/limits.mjs`, per UTC day):
+
+- `PRO_PER_INTERVIEW_DAILY_CAP` (100): Pro AI actions — smarter Generate, Fix answer, steer, Ask Next —
+  per interview (the app sends the session id). Past it the navigator routes answer 429 with a friendly
+  message, and **plain Generate keeps working on `MODEL_FREE`** with a quiet notice.
+- `PRO_DAILY_CEILING` (500): per installation across interviews. Not shown in the app.
+- Sub-limits: `PRO_FIX_PER_INTERVIEW_DAILY_CAP` (20); `ASK_NEXT_MIN_GAP_MS` (20 s per interview).
+- Burst: `PRO_BURST_PER_MINUTE` (12) and `PRO_MIN_GAP_MS` (800 ms) per installation.
+- An action that delivered nothing is given back.
+- Question repair is not counted: it runs before Generate and answers from the offline matcher unless
+  the match is unsure (then the model, 1 s at most).
+
+**Spend breaker.** `DAILY_BUDGET_HARD` (USD, provider-reported cost; unset = off) and
+`DAILY_BUDGET_SOFT` (default 80% of hard). Soft: free Generate moves to `MODEL_BUDGET` (default the
+configured fallback model). Hard: free drafts stop with **503 `free_paused`** and a plain message, and
+`/v1/access` reports `free_paused: true`; **Pro keeps working**. Both are logged loudly (`[BUDGET]`).
+
+**Cost log and alerts.** Per installation per UTC day, USD and call count only — no content. A JSON
+webhook (`COST_ALERT_WEBHOOK`) fires once per day per installation above `COST_ALERT_INSTALLATION_USD`
+(1), and when the budget turns soft or hard; it carries a short hash, never the installation id.
+
+**Install throttle.** `POST /v1/installations` per address: `INSTALLS_PER_HOUR_PER_IP` (10) and, new,
+`INSTALLS_PER_DAY_PER_IP` (30); 429 beyond them.
+
+**Events.** `trigger` accepts `pro_feature`: a locked Pro control opened the paywall.
+
+**AI consent.** Repair, Fix answer, steer and Ask Next send transcript text, the user's note and CV/JD
+text, exactly the kind of content Generate sends. They run only inside a Live session, and a Live
+session can only be started after the AI-processing consent (`CopilotStartScreen`, `AIConsent`); a
+saved session can be reopened only because it was started after consent. Audio never leaves the device;
+vocabulary hints go to the on-device recognizer only.
+
+**App Privacy and privacy policy.** No new data category: the 1.5 features send *User Content* already
+declared (transcript text, notes, file excerpts) to the same AI provider, and the backend still does not
+store it. The new cost log stores a daily dollar figure and call count per installation (no content),
+covered by the existing pseudonymous-id declaration. Worth adding to the privacy policy: Pro features
+process the same conversation text to correct misheard words and suggest questions. Separately, the
+creator-referral note above says Device ID "not linked to the user"; because the app hands InfluTo the
+`nb_` customer id, it should be declared **linked** to the (pseudonymous) user, still not used for
+tracking (InfluTo audit, 2026-12-11).

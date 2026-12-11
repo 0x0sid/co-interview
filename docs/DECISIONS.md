@@ -505,3 +505,49 @@ installation that gets there, with a single thank-you line. The review request s
 system sheet, on Home, after the session — and the two are never shown together or worded as linked.
 A new user can therefore use 30 drafts before the paywall; check the cost per Generate against that.
 
+
+## Release 1.5 Pro: navigator features, caps and spend protection (2026-12-11, 2026-12-12)
+
+The owner's consolidated 1.5 brief **replaced** the Follow-up drill begun on 2026-12-10 (script-editor
+follow-ups, notes, teleprompter prompts, SwiftData `followUps`). That work was dropped before release:
+`backend/followups.mjs` and `/v1/followups/suggest` were removed, and **no SwiftData model changed**, so
+there is no migration. Details in [`BILLING.md`](BILLING.md), "Release 1.5 Pro features".
+
+- **Free is unchanged; everything new is Pro and server-checked.** Each feature has its own capability
+  flag, off by default, so any one can be withdrawn from Fly without a release. The paywall lists a
+  feature only while its flag is on.
+- **Locked, never hidden.** Free users see the new chips and the Ask Next pill with a lock; a tap opens
+  the paywall (`pro_feature`) and sends nothing.
+- **Model names only from the environment.** `MODEL_FREE`, `MODEL_PRO`, `MODEL_BUDGET`. With `MODEL_PRO`
+  unset, unknown to the registry or equal to the free model, Pro uses the free model and
+  `smarter_model` is false. The model is chosen by the owner from the comparison numbers, not by the
+  code.
+- **Per interview, not per day only.** 100 Pro actions per interview per UTC day, a hidden 500 per
+  installation, sub-limits and a burst limit. Hitting a cap never blocks plain Generate: it falls back to
+  the free model with a quiet notice.
+- **A spend breaker that protects Pro.** Soft: free Generate moves to the cheapest model. Hard: free
+  drafts pause with a clear message; Pro keeps working. Off until a budget is set.
+- **Question repair must not slow Generate (owner, 2026-12-11).** The offline matcher, which checks
+  spellings only against the user's own CV, JD and notes (a mishearing repeats in the transcript, so the
+  transcript is never a reference), answers at once when it is sure. Only an unsure match goes to the
+  model, for at most 1 s; the app waits at most 1.2 s, then sends the question as heard. A model repair
+  that adds a word found in none of the user's text is refused.
+- **"Shorter" is not a second chip (owner, 2026-12-11).** The free "Make it shorter" chip already exists
+  (answers over 70 words). There is no Pro duplicate; a Pro tap on it uses the smarter model, like every
+  Pro Generate. "Go deeper" (more depth on the same topic) and "Where it's going" (catch up with the new
+  topic) do different things, so both stay.
+- **Fix answer and steer replace in place.** The new answer is a new version on the same page, selected,
+  with Undo for 5 s; nothing is deleted. A failed or refused edit puts the page back as it was. The
+  backend chooses each instruction from a fixed list; only *Wrong question* carries user text, and that
+  text is the question.
+- **Ask Next is grounded.** Each suggested question carries the exact transcript words it responds to; a
+  suggestion whose quote is not found in the transcript is dropped. It appears after a natural pause, or
+  sooner after an event word, with a minimum gap; visually only, never covering the answer.
+- **Vocabulary hints and speakers.** The iOS 26.5 SDK supports `AnalysisContext.contextualStrings`
+  (verified in its interface) and has no speaker-label API. Pro with "Hears it right" adds the session's
+  CV/JD/notes terms to the on-device recognizer; the latest question is found from the text.
+- **Web search and App Attest are documents, not code.** [`WEB_SEARCH.md`](WEB_SEARCH.md) fixes the
+  interface (the route exists and answers `feature_off`); [`APP_ATTEST.md`](APP_ATTEST.md) says what
+  attestation would add.
+- **The start button follows the session type** (owner, 2026-12-11): "Start sales call", "Start
+  interview", "Start meeting".
