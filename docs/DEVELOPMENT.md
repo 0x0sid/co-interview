@@ -180,9 +180,10 @@ background event and can time out under full-suite load on the phone; it passes 
 **Simulator.** This Mac had no simulator device; one was created for tests:
 `xcrun simctl create "Neverblank Tests" "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-26-5`.
 
-**Version.** 1.5 is the first version whose build number is not 1: `CURRENT_PROJECT_VERSION` is 3 (builds
-1 and 2 of 1.5 were made and not uploaded). The rule in "Release" above — build 1 for a new version —
-still holds for later versions.
+**Version.** 1.5 is the first version whose build number is not 1: it started at build 2 because the last
+upload, 1.4, was build 1, and build 2 was archived but never uploaded, so this is **build 3**
+(`CURRENT_PROJECT_VERSION = 3`, app target only). The rule in "Release" above — build 1 for a new
+version — still holds for later versions.
 
 **Disk.** A Release archive from a clean checkout needs several GB. Keep at least 15 GB free before
 archiving; a full disk corrupted the Xcode build database once. Clearing this project's DerivedData and
