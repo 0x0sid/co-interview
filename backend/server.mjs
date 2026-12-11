@@ -37,8 +37,10 @@ import {
 import { costUSD } from "./providers/typesafe.mjs";
 import { AccessStore, AccessControl, accessLimitsFromEnv, makeRevenueCatVerifier, sanitizeEvent, ENTITLEMENT } from "./access.mjs";
 import { REVIEW_SCHEMA, buildReviewMessages, finalizeReview, reviewInput, scorable } from "./review.mjs";
-import { SmartUsage, resolveTiers, tierSettingsFromEnv } from "./tiers.mjs";
-import { FOLLOWUPS_SCHEMA, buildFollowupsMessages, fakeFollowups, finalizeFollowups, followupsInput } from "./followups.mjs";
+import { capabilitiesFor, resolveTiers, tierSettingsFromEnv } from "./tiers.mjs";
+import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, makeWebhookNotifier } from "./limits.mjs";
+import { REPAIR_SCHEMA, REPAIR_VERSION, acceptRepair, buildRepairMessages, matchRepairs, repairInput } from "./repair.mjs";
+import { ASK_NEXT_SCHEMA, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, fakeAskNext, finalizeAskNext, searchInput } from "./navigator.mjs";
 
 /**
  * Loads `backend/.env` into `process.env` if it exists.
@@ -196,6 +198,7 @@ const baseConfig = tiers.free;
 if (tierSettings.modelPro && !tiers.smarterModel) {
   console.log(`  MODEL_PRO not used: ${tiers.proProblem}. Pro answers use ${baseConfig.answer_model_id}; smarter_model=false.`);
 }
+if (tiers.budgetProblem) console.log(`  MODEL_BUDGET not used: ${tiers.budgetProblem}. The soft budget keeps ${baseConfig.answer_model_id}.`);
 const keyFor = (provider) => (provider === "openrouter" ? OPENROUTER_API_KEY : OPENAI_API_KEY);
 const providerMode = FAKE ? "fake" : keyFor(baseConfig.text_provider) ? "configured" : "unconfigured";
 
@@ -235,43 +238,110 @@ const revenueCatVerifier = makeRevenueCatVerifier({
   baseURL: process.env.REVENUECAT_API_BASE || undefined,
 });
 const access = new AccessControl({ store: accessStore, verify: revenueCatVerifier, limits: accessLimits });
-// Smarter-model calls per installation per UTC day, in the same durable database.
-const smartUsage = new SmartUsage(accessStore.db);
+// Pro caps, burst limits, the spend breaker and the cost log (limits.mjs), in the same durable database.
+const limitSettings = limitSettingsFromEnv();
+const proLimits = new ProLimits(accessStore.db, limitSettings);
+const spend = new SpendTracker(accessStore.db, limitSettings, { notify: makeWebhookNotifier(limitSettings.alertWebhook) });
+// Development fake only: what each fake model call "costs", so the breaker can be tested.
+const FAKE_COST_USD = FAKE ? Number(process.env.COINTERVIEW_FAKE_COST_USD ?? 0) : 0;
+const FREE_PAUSED_MESSAGE = "Free drafts are paused for today because of high demand. They're back after midnight UTC. Pro keeps working.";
 
 /** What this server can do for Pro right now. The app advertises only what is true here. */
 function capabilities() {
-  return { smarter_model: tiers.smarterModel, followup_drill: tierSettings.followupDrill };
+  return capabilitiesFor(tiers, tierSettings);
 }
 
-/** `/v1/access`: the allowance and entitlement (access.mjs), plus capabilities and today's smart usage. */
+/** `/v1/access`: the allowance and entitlement (access.mjs), plus capabilities and the per-interview limit. */
 async function describeAccess(installation, options) {
   const described = await access.describe(installation, options);
   described.capabilities = capabilities();
-  if (tiers.smarterModel) {
-    const used = smartUsage.used(installation.id);
-    described.smarter_answers = { daily_limit: tierSettings.proSmartDailyCap, used_today: used, remaining_today: Math.max(0, tierSettings.proSmartDailyCap - used) };
-  }
+  // The figure the paywall quotes ("up to 100 answers per interview each day"). The daily ceiling is
+  // deliberately not reported.
+  described.limits = { per_interview_daily: limitSettings.perInterviewDailyCap };
+  // Free drafts paused by the hard daily budget: the app says so instead of failing.
+  described.free_paused = spend.state() === "hard";
   return described;
 }
 
 /**
- * The model configuration for one Pro (or operator) call: the smarter model while today's cap allows,
- * else the free model. A taken call is given back when the response ends with no text delivered.
+ * Records a response's model cost once it is over: the cost OpenRouter reported for its calls (summed
+ * in `meta.costUSD`), against the installation, for the cost log and the breaker.
  */
-function proTierFor(caller, response) {
-  if (!tiers.pro || !caller?.installation) return baseConfig;
-  const day = smartUsage.take(caller.installation.id, tierSettings.proSmartDailyCap);
+function trackCost(caller, response) {
   const meta = (response.meta ??= {});
-  if (!day) { meta.model_tier = "pro_capped"; return baseConfig; }
-  meta.model_tier = "smart";
+  if (meta.costTracked) return;
+  meta.costTracked = true;
+  const done = () => {
+    if (meta.costRecorded) return;
+    meta.costRecorded = true;
+    const cost = meta.costUSD ?? (meta.modelCalled ? FAKE_COST_USD : 0);
+    if (meta.modelCalled || cost > 0) spend.record(caller?.installation?.id ?? null, cost);
+  };
+  response.on("finish", done);
+  response.on("close", done);
+}
+
+/**
+ * Takes one Pro action (limits.mjs) for an installation and arranges for it to be given back when the
+ * response ends with nothing delivered. Operator calls are not limited. Returns null when allowed, or
+ * the refusal `{ reason, retryAfterMs }`.
+ */
+function takeProAction(caller, response, kind, interviewID) {
+  if (!caller?.installation) return null;
+  const meta = (response.meta ??= {});
+  const outcome = proLimits.take(caller.installation.id, ProLimits.interviewKey(interviewID), kind);
+  if (outcome.refused) return { reason: outcome.refused, retryAfterMs: outcome.retryAfterMs };
+  meta.proTicket = outcome.ticket;
   const giveBack = () => {
-    if (meta.smartSettled) return;
-    meta.smartSettled = true;
-    if (!((meta.textChars ?? 0) > 0) && !meta.followupsDelivered) smartUsage.release(caller.installation.id, day);
+    if (meta.proSettled) return;
+    meta.proSettled = true;
+    if (!((meta.textChars ?? 0) > 0) && !meta.delivered) proLimits.release(outcome.ticket);
   };
   response.on("finish", giveBack);
   response.on("close", giveBack);
-  return tiers.pro;
+  return null;
+}
+
+/**
+ * The model configuration for a Pro Generate: the smarter model while this interview's allowance and
+ * the burst limit allow, else the free model with a quiet notice. Never refuses.
+ */
+function proGenerateTier(caller, response, interviewID) {
+  const meta = (response.meta ??= {});
+  if (!tiers.pro || !caller?.installation) return { config: baseConfig };
+  const refused = takeProAction(caller, response, "generate", interviewID);
+  if (refused) {
+    meta.model_tier = `pro_free:${refused.reason}`;
+    return { config: baseConfig, notice: LIMIT_MESSAGES[refused.reason] };
+  }
+  meta.model_tier = "smart";
+  return { config: tiers.pro };
+}
+
+/**
+ * The common gate for every /v1/navigator endpoint, in order: Pro (403 — checked server-side for the
+ * installation's own RevenueCat id), the feature flag (404 feature_off), then the Pro limits (429).
+ * Sends the refusal and returns false, or returns true. Never touches free drafts.
+ */
+async function navigatorGate(caller, response, { feature, kind, interviewID }) {
+  const meta = (response.meta ??= {});
+  if (caller?.installation) {
+    const pro = await access.pro(caller.installation);
+    meta.basis = pro.active ? "pro" : "refused";
+    if (!pro.active) { send(response, 403, { error: "pro_required", entitlement: ENTITLEMENT, reason: "pro_feature", feature }); return false; }
+  } else {
+    meta.basis = "operator";
+  }
+  if (!capabilities()[feature]) { meta.outcome = "feature_off"; send(response, 404, { error: "feature_off", feature }); return false; }
+  if (kind) {
+    const refused = takeProAction(caller, response, kind, interviewID);
+    if (refused) {
+      meta.outcome = `limit_${refused.reason}`;
+      send(response, 429, limitRefusal(refused.reason, refused.retryAfterMs));
+      return false;
+    }
+  }
+  return true;
 }
 
 /** The address a client connected from, for the installation throttle only. Never stored. */
@@ -302,6 +372,15 @@ function authMode(caller) {
 async function admit(caller, kind, response, { generationKey } = {}) {
   const meta = (response.meta ??= {});
   if (caller?.operator) { meta.basis = "operator"; return true; }
+  // Hard daily budget (limits.mjs): free drafts and free detection stop; Pro keeps working.
+  if (spend.state() === "hard") {
+    const pro = await access.pro(caller.installation);
+    if (!pro.active) {
+      meta.basis = "free_paused";
+      send(response, 503, { error: "free_paused", message: FREE_PAUSED_MESSAGE });
+      return false;
+    }
+  }
   const decision = await access.authorize(caller.installation, kind, { generationKey });
   meta.basis = decision.allowed ? decision.via : "refused";
   if (decision.reservation) {
@@ -1371,74 +1450,148 @@ async function handleReview(request, response, caller) {
   }
 }
 
-/**
- * Follow-up drill (followups.mjs): two likely follow-up questions for a prepared story.
- *
- * **Pro only, decided here.** The entitlement is checked server-side for the installation's own
- * RevenueCat id; anything else gets 403. It never reserves, consumes or even reads a free draft —
- * a non-Pro caller is refused before the ledger is touched. Uses the smarter model within the daily
- * cap, else the free model.
- */
-async function handleFollowups(request, response, caller) {
-  const meta = (response.meta ??= {});
-  if (!tierSettings.followupDrill) return send(response, 404, { error: "feature_off" });
-  const body = await readBody(request);
-  let input;
-  try {
-    input = followupsInput(body);
-  } catch (error) {
-    return send(response, error.statusCode ?? 400, { error: String(error.message) });
-  }
-  if (caller?.installation) {
-    const pro = await access.pro(caller.installation);
-    meta.basis = pro.active ? "pro" : "refused";
-    if (!pro.active) return send(response, 403, { error: "pro_required", entitlement: ENTITLEMENT, reason: "pro_feature" });
-  } else {
-    meta.basis = "operator";
-  }
-  const config = proTierFor(caller, response);
-  if (FAKE) {
-    meta.outcome = "done";
-    meta.followupsDelivered = true;
-    return send(response, 200, fakeFollowups(input));
-  }
-  if (config.text_provider !== "openrouter") return send(response, 503, { error: "followups_unavailable" });
-  const apiKey = keyFor(config.text_provider);
-  if (!apiKey) return send(response, 503, { error: "provider_unconfigured" });
+// ---------------------------------------------------------------------------------------------
+// Navigator (Pro, release 1.5): question repair, Fix answer, Steer, Ask Next, web search stub.
+// Every route: installation or operator auth → feature flag (404) → input (400/413) → Pro (403) →
+// limits (429). None of them reserves, reads or consumes a free draft.
+// ---------------------------------------------------------------------------------------------
 
+/** The configuration a Pro navigator call uses: the smarter model when configured, else the free one. */
+const navigatorConfig = () => tiers.pro ?? baseConfig;
+
+/**
+ * One structured (JSON-schema) call, on the smarter model with one attempt on the free model if it
+ * fails. Adds the reported cost to the response's cost. Returns the provider outcome.
+ */
+async function structuredCall(response, { messages, schema, schemaName, maxTokens, signal }) {
+  const meta = (response.meta ??= {});
+  meta.modelCalled = true;
+  const attempt = async (config) => {
+    const outcome = await openrouter.structured({
+      apiKey: keyFor(config.text_provider), base: OPENROUTER_BASE, config, messages, schema, schemaName,
+      modelID: config.answer_model_id, maxTokens, order: config.answer_provider_order, signal,
+    });
+    const cost = Number(outcome.meta?.usage?.cost);
+    if (Number.isFinite(cost)) meta.costUSD = (meta.costUSD ?? 0) + cost;
+    return outcome;
+  };
+  const first = navigatorConfig();
+  let outcome = await attempt(first);
+  if (!outcome.ok && first !== baseConfig && !signal.aborted) {
+    meta.model_tier = "smart_fallback";
+    outcome = await attempt(baseConfig);
+  }
+  return outcome;
+}
+
+/** Reads and validates a navigator body; sends 400/413 and returns null on a bad request. */
+async function navigatorBody(request, response, validate, limit = MAX_BODY_BYTES) {
+  const body = await readBody(request, limit);
+  try {
+    return { body, input: validate(body) };
+  } catch (error) {
+    send(response, error.statusCode ?? 400, { error: String(error.message) });
+    return null;
+  }
+}
+
+/** Runs a structured navigator call with a timeout; maps provider failures to 502/504. */
+async function runStructured(request, response, spec, finish) {
+  const meta = (response.meta ??= {});
+  if (!FAKE && (navigatorConfig().text_provider !== "openrouter" || !keyFor(navigatorConfig().text_provider))) {
+    return send(response, 503, { error: "provider_unconfigured" });
+  }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
+  const timeout = setTimeout(() => controller.abort(), spec.timeoutMs ?? 15_000);
   request.on("close", () => controller.abort());
   try {
-    let outcome = await openrouter.structured({
-      apiKey, base: OPENROUTER_BASE, config, messages: buildFollowupsMessages(input),
-      schema: FOLLOWUPS_SCHEMA, schemaName: "likely_followups", modelID: config.answer_model_id,
-      maxTokens: 400, order: config.answer_provider_order, signal: controller.signal,
-    });
-    // The smarter model failed: one attempt on the free model, as for answers.
-    if (!outcome.ok && config !== baseConfig && !controller.signal.aborted) {
-      meta.model_tier = "smart_fallback";
-      outcome = await openrouter.structured({
-        apiKey, base: OPENROUTER_BASE, config: baseConfig, messages: buildFollowupsMessages(input),
-        schema: FOLLOWUPS_SCHEMA, schemaName: "likely_followups", modelID: baseConfig.answer_model_id,
-        maxTokens: 400, order: baseConfig.answer_provider_order, signal: controller.signal,
-      });
-    }
+    const outcome = await structuredCall(response, { ...spec, signal: controller.signal });
     if (!outcome.ok) {
       meta.outcome = "error";
-      return send(response, outcome.status === 429 ? 429 : 502, { error: "provider_error", detail: outcome.message });
+      return finish(null, outcome);
     }
-    const result = finalizeFollowups(outcome.result, input);
-    meta.outcome = result.followups.length ? "done" : "done_empty";
-    meta.followupsDelivered = result.followups.length > 0;
-    send(response, 200, result);
+    return finish(outcome.result, outcome);
   } catch (error) {
     meta.outcome = "error";
     if (controller.signal.aborted) return send(response, 504, { error: "timeout_or_cancelled" });
-    send(response, 502, { error: "provider_error", detail: String(error).slice(0, 300) });
+    return send(response, 502, { error: "provider_error", detail: String(error).slice(0, 300) });
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * Question repair (repair.mjs): the matcher always runs; the model refines it. A provider failure is
+ * not an error for the app — the matcher's result (often "unchanged") is returned, so Generate is
+ * never blocked by repair. Not counted against the per-interview allowance (it runs before every Pro
+ * Generate); it does count towards the burst limit only through Generate itself.
+ */
+async function handleRepair(request, response, caller) {
+  const parsed = await navigatorBody(request, response, repairInput);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "question_repair", kind: null }))) return;
+  const { input } = parsed;
+  trackCost(caller, response);
+  // Correct spellings come only from the user's own CV, JD and notes: a mishearing repeats in the
+  // transcript, so the transcript is never a reference for what a word should be.
+  const matched = matchRepairs(input.question, input.context);
+  const reply = (result) => {
+    response.meta.delivered = true;
+    response.meta.outcome = result.changed ? "repaired" : "unchanged";
+    send(response, 200, { version: REPAIR_VERSION, heard: input.question, ...result, candidates: matched.unsure });
+  };
+  if (FAKE) return reply({ question: matched.question, changed: matched.changes.length > 0, unsure: matched.unsure.length > 0, source: "matcher" });
+  return runStructured(request, response, {
+    messages: buildRepairMessages({ ...input, matched }), schema: REPAIR_SCHEMA, schemaName: "question_repair", maxTokens: 300, timeoutMs: 4_000,
+  }, (result) => reply(acceptRepair(result, { ...input, matched })));
+}
+
+/** Fix answer: wrong question, discussion moved on, or wrong detail — streamed like Generate. */
+async function handleFix(request, response, caller) {
+  const parsed = await navigatorBody(request, response, applyFix, MAX_ANSWER_BODY_BYTES);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "fix_answer", kind: "fix", interviewID: parsed.body.interviewID }))) return;
+  response.meta.model_tier = tiers.pro ? "smart" : "free";
+  return streamAnswerResponse(request, response, caller, parsed.input, { config: navigatorConfig() });
+}
+
+/** Steer: "Where it's going" or "Shorter" — streamed like Generate. */
+async function handleSteer(request, response, caller) {
+  const parsed = await navigatorBody(request, response, applySteer, MAX_ANSWER_BODY_BYTES);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "steer", kind: "steer", interviewID: parsed.body.interviewID }))) return;
+  response.meta.model_tier = tiers.pro ? "smart" : "free";
+  return streamAnswerResponse(request, response, caller, parsed.input, { config: navigatorConfig() });
+}
+
+/** Ask Next: one cue and up to three questions the user could ask, each grounded in the transcript. */
+async function handleAskNext(request, response, caller) {
+  const parsed = await navigatorBody(request, response, askNextInput);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "ask_next", kind: "ask_next", interviewID: parsed.body.interviewID ?? parsed.body.interview_id }))) return;
+  const { input } = parsed;
+  trackCost(caller, response);
+  const reply = (result) => {
+    response.meta.delivered = result.questions.length > 0;
+    response.meta.outcome = result.questions.length ? "done" : "done_empty";
+    send(response, 200, result);
+  };
+  if (FAKE) { response.meta.modelCalled = true; return reply(fakeAskNext(input)); }
+  return runStructured(request, response, {
+    messages: buildAskNextMessages(input), schema: ASK_NEXT_SCHEMA, schemaName: "ask_next", maxTokens: 400, timeoutMs: 8_000,
+  }, (result, outcome) => (result ? reply(finalizeAskNext(result, input)) : send(response, outcome.status === 429 ? 429 : 502, { error: "provider_error", detail: outcome.message })));
+}
+
+/**
+ * Web search — interface only (docs/WEB_SEARCH.md). `web_search` is never true in this build, so
+ * this always ends at the feature gate: 404 feature_off. The request shape is validated first so the
+ * contract is fixed before any provider exists.
+ */
+async function handleSearch(request, response, caller) {
+  const parsed = await navigatorBody(request, response, searchInput);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "web_search", kind: null }))) return;
+  send(response, 501, { error: "not_implemented" });
 }
 
 async function handleDecide(request, response, caller) {
@@ -1499,11 +1652,32 @@ async function handleAnswer(request, response, caller) {
   }
   // The app keeps this key with the request's snapshot, so a Retry is the same generation.
   const generationKey = typeof body.generationKey === "string" ? body.generationKey.slice(0, 80) : undefined;
+  try {
+    checkAnswerSizes(body);
+  } catch (error) {
+    return send(response, error.statusCode ?? 413, { error: String(error.message) });
+  }
   if (!(await admit(caller, "answer", response, { generationKey }))) return;
-  // Pro gets the smarter model (within the daily cap); free and operator calls the free model.
-  const tierConfig = response.meta?.basis === "pro" ? proTierFor(caller, response) : baseConfig;
+  // Pro: the smarter model within this interview's allowance, else the free model (never refused).
+  // Free: the free model, or the cheapest one once the soft daily budget is reached. Operator: free.
+  let tier = { config: baseConfig };
+  if (response.meta?.basis === "pro") tier = proGenerateTier(caller, response, body.interviewID);
+  else if (response.meta?.basis === "free" && spend.state() === "soft") { tier = { config: tiers.budget }; response.meta.model_tier = "budget"; }
+  return streamAnswerResponse(request, response, caller, body, tier);
+}
+
+/**
+ * Streams an answer for an answer-shaped request (Generate, Fix answer, Steer): the same prompt, the
+ * same fallback, the same events. `tier.config` is the model configuration; `tier.notice`, if any, is
+ * shown quietly before the text (e.g. "this interview's Pro actions are used; standard model").
+ */
+async function streamAnswerResponse(request, response, caller, body, tier) {
+  const tierConfig = tier.config;
+  trackCost(caller, response);
+  (response.meta ??= {}).modelCalled = true;
   if (FAKE) {
     startSSE(response);
+    if (tier.notice) writeEvent(response, { type: "notice", message: tier.notice });
     return streamFakeAnswer(response, body);
   }
 
@@ -1632,6 +1806,7 @@ async function handleAnswer(request, response, caller) {
         if (!started) {
           started = true;
           startSSE(response);
+          if (tier.notice) writeEvent(response, { type: "notice", message: tier.notice });
           if (attachmentNotice) writeEvent(response, { type: "notice", message: attachmentNotice });
         }
         if (event.type === "delta") {
@@ -1641,6 +1816,8 @@ async function handleAnswer(request, response, caller) {
             writeEvent(response, { type: "delta", text: emit });
           }
         } else if (event.type === "done") {
+          const cost = Number(event.meta?.usage?.cost);
+          if (Number.isFinite(cost)) response.meta.costUSD = (response.meta.costUSD ?? 0) + cost;
           const { remainder, ids } = stripper.finish();
           if (remainder.trim()) writeEvent(response, { type: "delta", text: remainder });
           writeEvent(response, {
@@ -1775,8 +1952,18 @@ const server = createServer(async (request, response) => {
           model_free: baseConfig.answer_model_id,
           model_pro: tiers.pro?.answer_model_id ?? null,
           pro_problem: tiers.proProblem,
-          pro_smart_daily_cap: tierSettings.proSmartDailyCap,
+          model_budget: tiers.budget.answer_model_id,
           capabilities: capabilities(),
+        },
+        // Caps and the spend breaker (limits.mjs): settings and today's state, never per-user data.
+        limits: {
+          per_interview_daily: limitSettings.perInterviewDailyCap,
+          daily_ceiling: limitSettings.dailyCeiling,
+          fix_per_interview_daily: limitSettings.fixPerInterviewDailyCap,
+          ask_next_min_gap_ms: limitSettings.askNextMinGapMs,
+          burst_per_minute: limitSettings.burstPerMinute,
+          budget: { soft_usd: limitSettings.budgetSoftUSD, hard_usd: limitSettings.budgetHardUSD, state: spend.state() },
+          cost_alerts: Boolean(limitSettings.alertWebhook),
         },
         // Capability, not a credential: the app asks this before offering to send attachments.
         provider_configured: providerMode !== "none",
@@ -1871,7 +2058,11 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/v1/copilot/decide") return await handleDecide(request, response, caller);
     if (url.pathname === "/v1/copilot/answer") return await handleAnswer(request, response, caller);
     if (url.pathname === "/v1/copilot/review") return await handleReview(request, response, caller);
-    if (url.pathname === "/v1/followups/suggest") return await handleFollowups(request, response, caller);
+    if (url.pathname === "/v1/navigator/repair") return await handleRepair(request, response, caller);
+    if (url.pathname === "/v1/navigator/fix") return await handleFix(request, response, caller);
+    if (url.pathname === "/v1/navigator/steer") return await handleSteer(request, response, caller);
+    if (url.pathname === "/v1/navigator/suggest") return await handleAskNext(request, response, caller);
+    if (url.pathname === "/v1/navigator/search") return await handleSearch(request, response, caller);
     send(response, 404, { error: "not_found" });
   } catch (error) {
     const statusCode = error?.statusCode ?? 500;
@@ -1931,7 +2122,8 @@ server.listen(PORT, HOST, () => {
   console.log(`  decisions: ${decisionConfig.mode} (${decisionConfig.modeReason})${decisionConfig.mode === "off" ? "" : `  via=${decisionConfig.transport}  model=${decisionConfig.model}${decisionConfig.activeDecisions.length ? `  active=[${decisionConfig.activeDecisions}]` : ""}`}`);
   if (!FAKE && providerMode === "configured") {
     console.log(`  models:   detection=${baseConfig.detection_model_id} answer=${baseConfig.answer_model_id} reasoning_enabled=${baseConfig.reasoning_enabled}`);
-    console.log(`  tiers:    free=${baseConfig.answer_model_id} pro=${tiers.pro?.answer_model_id ?? "(free model)"} smart_daily_cap=${tierSettings.proSmartDailyCap} followup_drill=${tierSettings.followupDrill}`);
+    console.log(`  tiers:    free=${baseConfig.answer_model_id} pro=${tiers.pro?.answer_model_id ?? "(free model)"} budget=${tiers.budget.answer_model_id}`);
+    console.log(`  pro:      capabilities=${JSON.stringify(capabilities())} per_interview=${limitSettings.perInterviewDailyCap} ceiling=${limitSettings.dailyCeiling} budget_hard=${limitSettings.budgetHardUSD ?? "off"}`);
     if (baseConfig.text_provider === "openrouter") {
       console.log(`  routes:   detection=[${baseConfig.detection_provider_order}] answer=[${baseConfig.answer_provider_order}] fallback=${baseConfig.fallback_model_id} [${baseConfig.fallback_provider_order}]`);
     }
