@@ -223,8 +223,10 @@ struct BackendNavigatorClient: NavigatorClient {
 }
 
 enum Navigator {
-    /// Repair must never hold Generate up for long: past this the question is sent as heard.
-    static let repairTimeout: TimeInterval = 1.5
+    /// Repair must never hold Generate up for long: past this the question is sent as heard. The
+    /// backend answers at once when its matcher is sure and gives its model 1 s when unsure; this is
+    /// that second plus the network.
+    static let repairTimeout: TimeInterval = 1.2
     /// How much recent speech repair and "moved on" look at.
     static let recentWindow: TimeInterval = 90
     /// How long Undo stays offered after a Fix or steer replaced an answer.

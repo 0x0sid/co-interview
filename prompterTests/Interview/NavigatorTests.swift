@@ -1,0 +1,332 @@
+import Foundation
+import Testing
+@testable import neverblank
+
+// Release 1.5 Pro features in the app (QA plan, "App"): free flows unchanged, locked controls open the
+// paywall, paywall rows follow the capability flags, refusals become friendly messages, a Pro action
+// replaces the answer in place and Undo restores it, repair never blocks Generate, and no SwiftData
+// model changed.
+
+// MARK: - Paywall rows follow the capability flags
+
+struct PaywallCapabilityRowTests {
+    private func caps(_ set: (inout AccessSnapshot.Capabilities) -> Void) -> AccessSnapshot.Capabilities {
+        var c = AccessSnapshot.Capabilities()
+        set(&c)
+        return c
+    }
+
+    @Test
+    func nothingIsAdvertisedWhileNothingIsLive() {
+        #expect(NeverblankPaywallView.proFeatureLines(.none, perInterview: nil).isEmpty)
+    }
+
+    @Test
+    func everyRowInTheOwnersOrderAndWordingWhenAllAreLive() {
+        let all = caps { $0.smarter_model = true; $0.question_repair = true; $0.fix_answer = true; $0.steer = true; $0.ask_next = true; $0.web_search = true }
+        #expect(NeverblankPaywallView.proFeatureLines(all, perInterview: 100) == [
+            "Unlimited interviews · up to 100 answers per interview each day",
+            "Smarter answers",
+            "Hears it right: fixes misheard questions",
+            "Fix answer and Where it's going",
+            "Ask Next",
+        ])
+    }
+
+    @Test
+    func eachRowFollowsItsOwnFlag() {
+        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.smarter_model = true }, perInterview: nil) == ["Smarter answers"])
+        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.fix_answer = true }, perInterview: nil) == ["Fix answer"])
+        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.steer = true }, perInterview: nil) == ["Where it's going"])
+        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.web_search = true }, perInterview: nil).isEmpty, "web search has no row")
+    }
+
+    @Test
+    func unlimitedNeverAppearsWithoutTheServersPerInterviewNumber() {
+        for line in NeverblankPaywallView.proFeatureLines(caps { $0.smarter_model = true }, perInterview: nil) {
+            #expect(!line.lowercased().contains("unlimited"))
+        }
+        #expect(NeverblankPaywallView.proFeatureLines(.none, perInterview: 40).first == "Unlimited interviews · up to 40 answers per interview each day")
+    }
+
+    @Test
+    func theExistingRowsAreUnchanged() {
+        #expect(NeverblankPaywallView.benefitLines == [
+            "A real-time interview copilot",
+            "Answers built from the conversation",
+            "Uses your CV and interview context",
+            "Questions detected while they are asked",
+            "Your interview history, kept on your iPhone",
+            "Full Live sessions with Pro",
+        ])
+    }
+
+    @Test
+    func anOlderBackendDecodesWithEveryCapabilityOff() throws {
+        let json = #"{"entitlement":"neverblank_pro","app_user_id":"nb_x","pro":{"active":false,"expires_at":null,"verified":true},"preview":{"state":"available","answers_left":2}}"#
+        let snapshot = try JSONDecoder().decode(AccessSnapshot.self, from: Data(json.utf8))
+        #expect((snapshot.capabilities ?? .none) == .none)
+        #expect(snapshot.limits == nil)
+    }
+
+    @Test
+    func a15BackendsCapabilitiesAndLimitDecode() throws {
+        let json = #"{"entitlement":"neverblank_pro","app_user_id":"nb_x","pro":{"active":true,"expires_at":null,"verified":true},"preview":{"state":"available","answers_left":2},"capabilities":{"smarter_model":true,"question_repair":false,"fix_answer":true,"steer":true,"ask_next":false,"web_search":false},"limits":{"per_interview_daily":100},"free_paused":false}"#
+        let snapshot = try JSONDecoder().decode(AccessSnapshot.self, from: Data(json.utf8))
+        #expect(snapshot.capabilities?.smarter_model == true && snapshot.capabilities?.fix_answer == true && snapshot.capabilities?.ask_next == false)
+        #expect(snapshot.limits?.per_interview_daily == 100)
+    }
+}
+
+// MARK: - Locked controls, in-place replacement, Undo, free flows unchanged
+
+@MainActor
+struct NavigatorInterviewTests {
+    typealias Support = ManualGenerationTests
+
+    private static let allLive: AccessSnapshot.Capabilities = {
+        var c = AccessSnapshot.Capabilities()
+        c.fix_answer = true; c.steer = true; c.ask_next = true; c.question_repair = true; c.smarter_model = true
+        return c
+    }()
+
+    /// One answered page, with a gate.
+    private func answeredPage(pro: Bool, capabilities: AccessSnapshot.Capabilities = allLive)
+        -> (InterviewScreenModel, Support.RecordingFeed, FakeGate) {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: pro ? nil : 5)
+        gate.isPro = pro
+        gate.capabilities = capabilities
+        model.accessGate = gate
+        Support.speak("How would you shard a payments table?", in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        return (model, feed, gate)
+    }
+
+    @Test
+    func withNothingLiveNoNewControlIsOffered() {
+        let (model, feed, gate) = answeredPage(pro: true, capabilities: .none)
+        #expect(model.navigator == NavigatorAvailability(isPro: true, capabilities: .none))
+        #expect(!model.navigator.showsFix && !model.navigator.showsSteer && !model.navigator.showsAskNext)
+        model.openFixAnswer()
+        model.applyEdit(.steer(.whereGoing))
+        #expect(feed.discussionRequests.count == 1 && !model.isFixSheetPresented && gate.paywalls.isEmpty)
+    }
+
+    @Test
+    func aFreeUserSeesTheControlsLockedAndATapOpensThePaywallSendingNothing() {
+        let (model, feed, gate) = answeredPage(pro: false)
+        #expect(model.navigator.showsFix && model.navigator.showsSteer && model.navigator.isLocked, "shown, locked — never hidden")
+        let completionsBefore = gate.completions
+        model.openFixAnswer()
+        #expect(gate.paywalls == [.proFeature] && !model.isFixSheetPresented)
+        gate.dismissPaywall()
+        model.applyEdit(.steer(.whereGoing))
+        #expect(gate.paywalls == [.proFeature, .proFeature])
+        gate.dismissPaywall()
+        model.tapAskNextPill()
+        #expect(gate.paywalls.count == 3)
+        #expect(feed.discussionRequests.count == 1, "nothing is sent for a locked control")
+        #expect(gate.completions == completionsBefore, "no free draft is touched")
+        #expect(model.showsAskNextPill, "the Ask Next pill is shown locked to free users")
+    }
+
+    @Test
+    func freeGenerateAndTheExistingChipsAreUnchanged() throws {
+        let (model, feed, gate) = answeredPage(pro: false)
+        #expect(gate.completions == [true], "the first answer uses one free draft, as before")
+        let request = try #require(feed.discussionRequests.first?.discussion)
+        #expect(request.navigatorEdit == nil && request.requestedAction == nil)
+        let chips = model.followUpActions.map(\.id)
+        #expect(chips.contains("example") && (chips.contains("deeper") || chips.contains("shorter")), "the free chips are still offered")
+        #expect(!chips.contains("fix-answer"), "the Pro chip is not a FollowUpActions action: the free list is unchanged")
+    }
+
+    @Test
+    func aProFixReplacesTheAnswerInPlaceAndUndoRestoresIt() throws {
+        let (model, feed, gate) = answeredPage(pro: true)
+        let page = try #require(model.currentQuestion)
+        let original = try #require(page.selectedAnswer)
+        let pagesBefore = model.questions.count
+        let completionsBefore = gate.completions
+
+        model.applyEdit(.fix(.wrongDetail, detail: .tooGeneric), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        #expect(sent.questionID == page.id, "the same page, not a new one")
+        #expect(sent.discussion.navigatorEdit == .fix(.wrongDetail, detail: .tooGeneric))
+        #expect(sent.discussion.actionParentAnswer == original.proseText)
+        #expect(sent.discussion.requestedAction == nil, "the backend chooses the instruction")
+
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        model.handle(.answerCompleted(requestID: sent.requestID, blocks: [.prose("A more specific answer.")], highlight: nil))
+        #expect(model.questions.count == pagesBefore, "replaced in place")
+        #expect(model.currentQuestion?.selectedAnswer?.proseText == "A more specific answer.")
+        #expect(gate.completions == completionsBefore, "a Pro edit never touches free-draft accounting")
+        #expect(model.activeUndo() != nil)
+
+        model.undoEdit()
+        #expect(model.currentQuestion?.selectedAnswer?.id == original.id, "Undo restores the previous answer")
+        #expect(model.currentQuestion?.answers.count == 2, "nothing is deleted: the replacement stays in the versions")
+        #expect(model.activeUndo() == nil)
+    }
+
+    @Test
+    func undoLastsAboutFiveSeconds() throws {
+        let (model, feed, gate) = answeredPage(pro: true); _ = gate  // the model holds its gate weakly: keep it alive
+        model.applyEdit(.steer(.whereGoing), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        model.handle(.answerCompleted(requestID: sent.requestID, blocks: [.prose("Adapted.")], highlight: nil))
+        #expect(model.activeUndo(now: Date()) != nil)
+        #expect(model.activeUndo(now: Date().addingTimeInterval(Navigator.undoWindow + 0.5)) == nil)
+    }
+
+    @Test
+    func wrongQuestionCarriesTheEditedQuestion() throws {
+        let (model, feed, gate) = answeredPage(pro: true); _ = gate  // the model holds its gate weakly: keep it alive
+        model.applyEdit(.fix(.wrongQuestion, question: "How would you shard a Kubernetes cluster?"), now: Date().addingTimeInterval(60))
+        let edit = try #require(feed.discussionRequests.last?.discussion.navigatorEdit)
+        #expect(edit.fixPayload == FixPayload(mode: "wrong_question", detail: nil, question: "How would you shard a Kubernetes cluster?"))
+        #expect(edit.path == "v1/navigator/fix")
+    }
+
+    @Test
+    func aRefusedEditLeavesThePageAsItWasWithAQuietMessage() throws {
+        let (model, feed, gate) = answeredPage(pro: true); _ = gate  // the model holds its gate weakly: keep it alive
+        let original = try #require(model.currentQuestion?.selectedAnswer)
+        model.applyEdit(.steer(.whereGoing), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        let capMessage = "You've used this interview's Pro actions for today. Plain Generate still works."
+        model.handle(.answerFailed(requestID: sent.requestID, message: capMessage))
+        #expect(model.currentQuestion?.selectedAnswer?.id == original.id, "the previous answer is back")
+        #expect(model.currentQuestion?.answers.count == 1, "the empty replacement is removed")
+        #expect(model.navigatorNotice == capMessage, "shown quietly, never as a crash or modal")
+        #expect(model.generationFailure == nil)
+    }
+
+    @Test
+    func aProRefusalOnAnEditOpensThePaywall() throws {
+        let (model, feed, gate) = answeredPage(pro: true)
+        model.applyEdit(.steer(.whereGoing), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerFailed(requestID: sent.requestID, message: CopilotProviderError.proRequiredMessage))
+        #expect(gate.paywalls == [.proFeature])
+    }
+}
+
+// MARK: - Refusals become friendly messages
+
+struct NavigatorErrorTests {
+    @Test
+    func statusesMapToMessagesAUserCanRead() {
+        let body = Data(#"{"error":"limit_reached","reason":"interview_cap","message":"You've used this interview's Pro actions for today."}"#.utf8)
+        #expect(NavigatorError.from(status: 429, body: body) == .limitReached("You've used this interview's Pro actions for today."))
+        #expect(NavigatorError.from(status: 429, body: nil)?.userMessage.isEmpty == false)
+        #expect(NavigatorError.from(status: 413, body: nil) == .tooLarge)
+        #expect(NavigatorError.from(status: 403, body: nil) == .proRequired)
+        #expect(NavigatorError.from(status: 404, body: Data(#"{"error":"feature_off"}"#.utf8)) == .featureOff)
+        #expect(NavigatorError.from(status: 504, body: nil) == .timedOut)
+        #expect(NavigatorError.from(status: 500, body: nil) == .unavailable)
+        #expect(NavigatorError.from(status: 200, body: nil) == nil)
+    }
+
+    @Test
+    func providerRefusalsCarryTheBackendsMessage() {
+        #expect(CopilotProviderError.limited("Free drafts are paused for today.").userMessage == "Free drafts are paused for today.")
+    }
+}
+
+// MARK: - Repair never blocks Generate
+
+struct QuestionRepairClientTests {
+    struct StubClient: NavigatorClient {
+        var repairResult: QuestionRepair?
+        var delay: Duration = .zero
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair {
+            try await Task.sleep(for: delay)
+            guard let repairResult else { throw NavigatorError.unavailable }
+            return repairResult
+        }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion {
+            throw NavigatorError.unavailable
+        }
+    }
+
+    private func request(_ newInput: [String], instructions: String = "Built an agent harness for Claude Code.") -> AnswerRequest {
+        AnswerRequest(question: newInput.joined(separator: " "), projectInstructions: instructions, recentConversation: newInput,
+                      newInput: newInput, passages: [], language: "en", targetWordRange: [40, 80], projectID: "p")
+    }
+
+    @Test
+    func aConfidentRepairReplacesTheHeardQuestion() async {
+        let client = StubClient(repairResult: QuestionRepair(heard: "Have you worked with Klotkod?", question: "Have you worked with Claude Code?", changed: true, unsure: false))
+        let out = await CopilotSessionCoordinator.repaired(request(["Have you worked with Klotkod?"]), client: client, sessionKind: "interview")
+        #expect(out.newInput == ["Have you worked with Claude Code?"])
+        #expect(out.question == "Have you worked with Claude Code?")
+        #expect(out.recentConversation == ["Have you worked with Claude Code?"])
+    }
+
+    @Test
+    func unsureOrUnchangedLeavesTheRequestAsHeard() async {
+        let unsure = StubClient(repairResult: QuestionRepair(heard: "q?", question: "other?", changed: true, unsure: true))
+        let heard = request(["How did you scale the database?"])
+        #expect(await CopilotSessionCoordinator.repaired(heard, client: unsure, sessionKind: "interview").newInput == heard.newInput)
+        let failing = StubClient(repairResult: nil)
+        #expect(await CopilotSessionCoordinator.repaired(heard, client: failing, sessionKind: "interview").newInput == heard.newInput)
+    }
+
+    @Test
+    func aSlowRepairIsAbandonedAtTheTimeLimit() async {
+        let slow = StubClient(repairResult: QuestionRepair(heard: "a", question: "b", changed: true, unsure: false), delay: .seconds(5))
+        let started = ContinuousClock.now
+        let out = await CopilotSessionCoordinator.repaired(request(["Have you worked with Klotkod?"]), client: slow, sessionKind: "interview")
+        let elapsed = ContinuousClock.now - started
+        #expect(out.newInput == ["Have you worked with Klotkod?"], "sent as heard")
+        #expect(elapsed < .seconds(Navigator.repairTimeout + 0.8), "Generate waits at most about the limit")
+    }
+
+    @Test
+    func withNoCvOrNotesNothingIsSent() async {
+        let client = StubClient(repairResult: QuestionRepair(heard: "a", question: "b", changed: true, unsure: false))
+        let heard = request(["Have you worked with Klotkod?"], instructions: "")
+        #expect(await CopilotSessionCoordinator.repaired(heard, client: client, sessionKind: "interview").newInput == heard.newInput)
+    }
+}
+
+// MARK: - Vocabulary hints and the latest question
+
+struct VocabularyHintTests {
+    @Test
+    func distinctiveTermsComeFromTheCvAndNotes() {
+        let terms = VocabularyHints.terms(from: """
+        Amira Haddad — Senior Backend Engineer at Lumen Pay.
+        Built an agent harness for Claude Code; runs services on Kubernetes with Terraform and AWS.
+        Uses Node.js, MongoDB, GPT-4 and C++.
+        """)
+        for expected in ["Kubernetes", "Terraform", "AWS", "Node.js", "MongoDB", "GPT-4", "C++", "Claude Code", "Lumen Pay"] {
+            #expect(terms.contains(expected), "\(expected) in \(terms)")
+        }
+        for ordinary in ["Built", "with", "and", "runs", "Senior"] {
+            #expect(!terms.contains(ordinary), "\(ordinary) is not a term")
+        }
+        #expect(terms.count <= VocabularyHints.maximumTerms)
+    }
+
+    @Test
+    func theLatestQuestionIsFoundWithoutSpeakerLabels() {
+        let lines = ["Thanks for joining.", "So how did you build the agent harness?", "I mean at Lumen Pay"]
+        #expect(QuestionLocator.latestQuestion(in: lines)?.text == "So how did you build the agent harness?")
+        #expect(QuestionLocator.latestQuestion(in: ["Tell me about Kubernetes"])?.index == 0)
+        #expect(QuestionLocator.latestQuestion(in: []) == nil)
+    }
+
+    @Test
+    func recentTextIsBoundedToAboutTheLastMinuteAndAHalf() {
+        let lines = (0..<200).map { "line \($0) with five words" }
+        let recent = QuestionLocator.recentText(lines)
+        #expect(recent.split(separator: " ").count <= Int(Navigator.recentWindow * 2.5) + 5)
+        #expect(recent.hasSuffix("line 199 with five words"))
+    }
+}
