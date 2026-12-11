@@ -208,14 +208,20 @@ export function matchRepairs(question, contextText) {
         if (size === 1 && allCommon) continue;
         // Ordinary words become a context phrase only when the phrase is a phrase too.
         if (allCommon && term.length < 2 && !/[A-Z]{2}/.test(term.join(""))) continue;
+        // An ordinary word at the edge of a longer span is never swallowed into a one-word term:
+        // "used Cubanity" must not become "expand" when "Cubanity" alone is "Kubernetes" (2026-12-12,
+        // found by the model comparison with a CV containing "expand/contract").
+        if (size > 1 && term.length === 1 && (COMMON.has(first) || COMMON.has(last) || STOPWORDS.has(first) || STOPWORDS.has(last))) continue;
         const score = soundSimilarity(span, term);
         if (score >= UNSURE) candidates.push({ start: i, end: i + size, span, term, score, allCommon });
       }
     }
   }
-  // Sure matches first, longer heard spans first among them (a phrase over its parts), then by score.
+  // Sure matches first. Among them a longer heard span wins only when its term is a phrase too ("scale
+  // and the tool" → "skills and tools" over "scale" alone); otherwise the better score wins.
   const isSure = (c) => c.score >= (c.allCommon ? SURE + 0.04 : SURE);
-  candidates.sort((a, b) => Number(isSure(b)) - Number(isSure(a)) || (isSure(a) && isSure(b) ? (b.end - b.start) - (a.end - a.start) : 0) || b.score - a.score);
+  const phraseLength = (c) => (c.term.length >= 2 ? c.end - c.start : 0);
+  candidates.sort((a, b) => Number(isSure(b)) - Number(isSure(a)) || (isSure(a) && isSure(b) ? phraseLength(b) - phraseLength(a) : 0) || b.score - a.score);
   const taken = new Array(words.length).fill(false);
   const changes = [], unsure = [];
   for (const c of candidates) {
@@ -294,6 +300,11 @@ export function acceptRepair(modelResult, { question, transcript, context, match
   const known = new Set(tokenize(`${question} ${transcript} ${context}`).map((w) => w.toLowerCase()));
   const added = tokenize(proposed).filter((w) => !known.has(w.toLowerCase()));
   if (added.length) return { ...fallback, rejected_words: added.slice(0, 5) };
+  // The model may refine what the matcher was unsure about, never undo what it was sure of: a model
+  // repair that drops a sure fix ("Kubernetes") is refused and the matcher's question stands.
+  const proposedNorm = ` ${norm(proposed)} `;
+  const dropped = matched.changes.filter((c) => !proposedNorm.includes(` ${norm(c.fixed)} `));
+  if (dropped.length) return { ...fallback, dropped_fixes: dropped.map((c) => c.fixed).slice(0, 5) };
   const changed = norm(proposed) !== norm(question);
   return { question: changed ? proposed : question, changed, unsure: Boolean(modelResult.unsure) || (!changed && matched.unsure.length > 0), source: "model" };
 }

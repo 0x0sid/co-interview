@@ -551,3 +551,30 @@ there is no migration. Details in [`BILLING.md`](BILLING.md), "Release 1.5 Pro f
   attestation would add.
 - **The start button follows the session type** (owner, 2026-12-11): "Start sales call", "Start
   interview", "Start meeting".
+
+### Pro model comparison (2026-12-12)
+
+`backend/tools/compare-models.mjs`, 5 requests per task, OpenRouter, one run, from the Mac (latency includes
+the trip from here). Medians. Model names confirmed in OpenRouter's catalogue the same day. **No model
+was chosen and `MODEL_PRO` was not set**: the owner decides.
+
+| Model (price in / out per 1M) | Repair: total · cost | Fix answer: first token · total · cost | Ask Next: total · cost · grounded | Answer: first token · cost |
+| --- | --- | --- | --- | --- |
+| `deepseek/deepseek-v4.1-flash` — free today ($0.05 / $0.48) | 598 ms · $0.00004 | 819 ms · 1311 ms · $0.00006 | 1233 ms · $0.00007 · 15/15 | 692 ms · $0.00005 |
+| `anthropic/claude-haiku-5.5` ($0.10 / $0.50) | 1010 ms · $0.00011 | 565 ms · 1289 ms · $0.00016 | 1579 ms · $0.00015 · 11/13 | 635 ms · $0.00013 |
+| `deepseek/deepseek-v4-pro-0813` ($0.55 / $2.00) | 1611 ms · $0.00031 | 875 ms · 1434 ms · $0.00042 | 2314 ms · $0.00042 · 15/15 | 886 ms · $0.00037 |
+| `anthropic/claude-sonnet-5.5` ($2.00 / $10.00), reasoning *minimal* | 1388 ms · $0.00227 | 699 ms · 1463 ms · $0.00290 | 2158 ms · $0.00298 · 15/15 | 748 ms · $0.00276 |
+
+- Repair: all four gave the expected question 5/5 (after the matcher fix below). Only the free model and
+  Haiku answered within repair's 1 s limit at the median; in production the matcher answers these five
+  without any model call.
+- Worst case for one Pro user at the 100-action cap, per day: free model ≈ $0.005, Haiku ≈ $0.013,
+  DeepSeek V4 Pro ≈ $0.037, Sonnet ≈ $0.28.
+- **Sonnet 5.5 refuses reasoning off** ("Reasoning is mandatory for this endpoint"); production sends
+  reasoning off, so using it needs a backend change (minimal effort for that model) as well.
+- **None of the three is in the backend's model registry** (`capabilities.mjs`). An unregistered
+  `MODEL_PRO` is ignored (Pro falls back to the free model, `smarter_model` false), so the chosen model
+  needs a registry entry, its tests and a deploy before `MODEL_PRO` is set.
+- The comparison found a matcher bug: with "expand/contract" in a CV, "used Cubanity" became "expand",
+  and the models then copied the mistake. Fixed in `repair.mjs` (an ordinary word at a span's edge is no
+  longer swallowed into a one-word term; a model repair that drops a sure fix is refused), with tests.

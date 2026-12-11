@@ -211,6 +211,18 @@ const CONTEXT = `Amira Haddad — Senior Backend Engineer. Built an agent harnes
   const invented = acceptRepair({ question: "Have you worked with Claude Code at Google?", changed: true, unsure: false }, input);
   check("the model's repair is refused when it adds a word from nowhere (Google); the matcher's stands",
     invented.question === "Have you worked with Claude Code?" && invented.source === "matcher" && invented.rejected_words.includes("Google"));
+  // 2026-12-12, found by the model comparison: a CV with "expand/contract" made "used Cubanity" become
+  // "expand", and the models then dropped the right fix.
+  const richer = `${CONTEXT}\nIntroduced expand/contract migrations and canary deploys. Kafka pipeline processing 3M events/day.`;
+  const edge = matchRepairs("How long have you used Cubanity in production?", richer);
+  check("matcher: an ordinary word at a span's edge is not swallowed into a one-word term (Cubanity → Kubernetes, not 'used' → expand)",
+    edge.question === "How long have you used Kubernetes in production?", edge.question);
+  const phrase = matchRepairs("How do you design scale and the tool for an agent?", richer);
+  check("matcher: a phrase term still wins over its parts with the richer CV", phrase.question === "How do you design skills and tools for an agent?", phrase.question);
+  const sureInput = { question: "How long have you used Cubanity in production?", transcript: "", context: richer, matched: edge };
+  const dropped = acceptRepair({ question: "How long have you used expand/contract in production?", changed: true, unsure: false }, sureInput);
+  check("the model's repair is refused when it drops a sure fix; the matcher's question stands",
+    dropped.question === "How long have you used Kubernetes in production?" && dropped.source === "matcher" && dropped.dropped_fixes.includes("Kubernetes"));
   check("terms: proper nouns, acronyms and phrases are extracted", extractTerms(CONTEXT).some((t) => t.join(" ") === "Kubernetes") && extractTerms(CONTEXT).some((t) => t.join(" ") === "agent harness"));
   check("repair input: question required (400), oversized transcript (413), oversized context (413)",
     status(() => repairInput({ question: " " })) === 400 && status(() => repairInput({ question: "q", transcript: "x".repeat(12_001) })) === 413 && status(() => repairInput({ question: "q", context: "x".repeat(20_001) })) === 413);
