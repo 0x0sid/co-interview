@@ -14,11 +14,23 @@
 //   FEATURE_WEB_SEARCH is accepted but stays false in this build: there is no search provider, and a
 //   capability is reported true only when it is usable.
 // - **Fallback.** The smarter model falls back to the free model before any text, for every feature.
+// - **Zero data retention for Pro (owner, 2026-12-12).** `MODEL_PRO_ZDR` (on unless set to 0) sends
+//   OpenRouter `zdr: true` on every Pro call — the smarter model, its free-model fallback, the free model
+//   used past a cap or for images — so only routes that neither train on nor keep the text can serve it
+//   (`data_collection: "deny"`, already the default for every call, covers training). A
+//   `MODEL_PRO_PROVIDER_ORDER` naming a route the registry does not mark `zdr` is refused (Pro then
+//   uses the free model and `smarter_model` is false). Free calls are unchanged.
 //
 // Caps and spend protection are in limits.mjs. (The 2026-12-10 per-installation smart counter and the
 // Follow-up drill flag were replaced by these on 2026-12-11.)
 
 import { ConfigurationError, resolveConfig } from "./config.mjs";
+import { routeCapability } from "./capabilities.mjs";
+
+/** Routes in `order` that the registry does not mark as zero data retention for `modelID`. */
+function nonZdrRoutes(modelID, order) {
+  return order.filter((slug) => routeCapability(modelID, slug)?.zdr !== true);
+}
 
 const on = (value) => ["1", "true", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 
@@ -30,6 +42,8 @@ export function tierSettingsFromEnv(env = process.env) {
     modelBudget: (env.MODEL_BUDGET ?? "").trim() || null,
     // Routes for the Pro model, in preference order (OpenRouter slugs). Empty = any route.
     modelProOrder: String(env.MODEL_PRO_PROVIDER_ORDER ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    // Zero data retention for every Pro call: on unless explicitly switched off.
+    modelProZdr: String(env.MODEL_PRO_ZDR ?? "").trim() === "" ? true : on(env.MODEL_PRO_ZDR),
     features: {
       question_repair: on(env.FEATURE_QUESTION_REPAIR),
       fix_answer: on(env.FEATURE_FIX_ANSWER),
@@ -76,14 +90,43 @@ export function resolveTiers({ operator = {}, settings }) {
     }
   }
 
-  const result = { free, budget, budgetProblem, pro: null, smarterModel: false, proProblem: null };
+  // The free model as Pro uses it: past a cap, for images the Pro model cannot read, as the Pro
+  // model's fallback, and for Pro calls while MODEL_PRO is unset. With zero retention on, its own
+  // fallback (e.g. Gemini, which has no zero-retention route) is not used: it falls back to itself.
+  let proFree = free, proFreeProblem = null;
+  if (settings.modelProZdr) {
+    const bad = nonZdrRoutes(free.answer_model_id, free.answer_provider_order ?? []);
+    try {
+      if (bad.length) throw new ConfigurationError(`the free model's routes ${bad.join(", ")} are not zero data retention`);
+      proFree = withAnswerModel(operator, free, free.answer_model_id, free.answer_provider_order ?? [], {
+        zdr: true, fallback_model_id: free.answer_model_id, fallback_provider_order: free.answer_provider_order ?? [],
+      });
+    } catch (error) {
+      if (!(error instanceof ConfigurationError)) throw error;
+      proFree = free;
+      proFreeProblem = error.message;
+    }
+  }
+
+  const result = { free, budget, budgetProblem, proFree, proFreeProblem, pro: null, smarterModel: false, proProblem: null };
   if (!settings.modelPro) return { ...result, proProblem: "MODEL_PRO is not set" };
   if (settings.modelPro === free.answer_model_id) return { ...result, proProblem: "MODEL_PRO is the same model as MODEL_FREE" };
   try {
+    if (settings.modelProZdr) {
+      const bad = nonZdrRoutes(settings.modelPro, settings.modelProOrder);
+      if (bad.length) {
+        throw new ConfigurationError(
+          `MODEL_PRO_PROVIDER_ORDER contains ${bad.join(", ")}, not a zero-data-retention route for ${settings.modelPro} ` +
+          "(or not a route at all). Use routes marked zdr in capabilities.mjs, or set MODEL_PRO_ZDR=0."
+        );
+      }
+      if (proFreeProblem) throw new ConfigurationError(`zero data retention: ${proFreeProblem}`);
+    }
     const pro = withAnswerModel(operator, free, settings.modelPro, settings.modelProOrder, {
       // If the smarter model fails before any text, the answer still arrives — from the free model.
       fallback_model_id: free.answer_model_id,
       fallback_provider_order: free.answer_provider_order,
+      ...(settings.modelProZdr ? { zdr: true } : {}),
     });
     return { ...result, pro, smarterModel: true };
   } catch (error) {

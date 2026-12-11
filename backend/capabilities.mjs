@@ -64,13 +64,39 @@ export const OPENROUTER_MODELS = {
       // **Wafer was withdrawn for this model between 2026-09-16 and 2026-09-17.** It was verified
       // present on the 16th and `tools/verify-routes.mjs` caught its disappearance the next day —
       // which is the whole reason that tool exists. Re-add it only if the catalogue offers it again.
-      "together": { providerName: "Together", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: true },
-      "fireworks": { providerName: "Fireworks", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: true },
-      "deepinfra/fp8": { providerName: "DeepInfra", structuredOutputs: true, maxCompletionTokens: 131072, cancellationStopsBilling: true },
+      // `zdr: true`: listed by OpenRouter as zero data retention (GET /api/v1/endpoints/zdr, 2026-12-12).
+      // Only these may serve a Pro call's fallback while MODEL_PRO_ZDR is on (tiers.mjs).
+      "together": { providerName: "Together", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: true, zdr: true },
+      "fireworks": { providerName: "Fireworks", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: true, zdr: true },
+      "deepinfra/fp8": { providerName: "DeepInfra", structuredOutputs: true, maxCompletionTokens: 131072, cancellationStopsBilling: true, zdr: true },
       // Present on the model but **without** structured-output support: usable for answers, refused
       // for detection.
       "deepseek": { providerName: "DeepSeek", structuredOutputs: false, maxCompletionTokens: 384000, cancellationStopsBilling: true },
       "novita/fp8": { providerName: "Novita", structuredOutputs: false, maxCompletionTokens: 393216, cancellationStopsBilling: true },
+    },
+  },
+  "deepseek/deepseek-v4-pro-0813": {
+    // The Pro model (owner's decision, 2026-12-12, from the comparison in docs/DECISIONS.md).
+    // Verified 2026-12-12 against GET /api/v1/models, /models/deepseek/deepseek-v4-pro-0813/endpoints
+    // and /endpoints/zdr. **Text only**: a Pro request with images goes to the free model instead
+    // (server.mjs, proConfigFor), so an image is never dropped for a Pro user.
+    inputModalities: ["text"],
+    displayName: "DeepSeek: DeepSeek V4 Pro 0813",
+    contextLength: 1048576,
+    supportedEfforts: ["max", "high", "low", "none"],
+    // Off by default per tools/verify-routes.mjs (2026-12-12), and not mandatory: `enabled: false` (sent,
+    // as for every live answer) works — the comparison ran that way.
+    reasoningDefaultEnabled: false,
+    // Only routes that are zero data retention **and** enforce structured output (question repair and
+    // Ask Next need it). 18 routes exist; the others are left out on purpose: DeepSeek, Baidu, Alibaba and
+    // SiliconFlow are not zero retention; Relace, BaseTen and DeepSeek lack structured outputs.
+    // Cancellation behaviour is documented for DeepInfra and CoreWeave only.
+    routes: {
+      "deepinfra/fp8": { providerName: "DeepInfra", structuredOutputs: true, maxCompletionTokens: 393216, cancellationStopsBilling: true, zdr: true },
+      "coreweave/fp8": { providerName: "CoreWeave", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: true, zdr: true },
+      "parasail/fp8": { providerName: "Parasail", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: null, zdr: true },
+      "nebius/fp8": { providerName: "Nebius", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: null, zdr: true },
+      "digitalocean": { providerName: "DigitalOcean", structuredOutputs: true, maxCompletionTokens: 943718, cancellationStopsBilling: null, zdr: true },
     },
   },
 };
@@ -98,6 +124,7 @@ export function routeCapability(modelID, routeSlug) {
     // A base slug is only as capable as its weakest variant, because any of them may serve.
     structuredOutputs: variants.every(([, route]) => route.structuredOutputs),
     maxCompletionTokens: Math.min(...variants.map(([, route]) => route.maxCompletionTokens)),
+    zdr: variants.every(([, route]) => route.zdr === true),
     cancellationStopsBilling: variants.every(([, route]) => route.cancellationStopsBilling === true)
       ? true
       : variants.some(([, route]) => route.cancellationStopsBilling === false)

@@ -578,3 +578,25 @@ was chosen and `MODEL_PRO` was not set**: the owner decides.
 - The comparison found a matcher bug: with "expand/contract" in a CV, "used Cubanity" became "expand",
   and the models then copied the mistake. Fixed in `repair.mjs` (an ordinary word at a span's edge is no
   longer swallowed into a one-word term; a model repair that drops a sure fix is refused), with tests.
+
+### The Pro model: DeepSeek V4 Pro 0813, zero data retention (2026-12-12)
+
+- **Owner's decision:** `MODEL_PRO=deepseek/deepseek-v4-pro-0813`, from the comparison above. Cheaper
+  than Sonnet by about 7×, works with reasoning off, grounded every Ask Next question.
+- **Registered with zero-retention routes only.** OpenRouter lists 18 routes for it; the registry keeps
+  the 5 that are on OpenRouter's zero-data-retention list (`GET /api/v1/endpoints/zdr`) **and** enforce
+  structured output: `deepinfra/fp8`, `coreweave/fp8`, `parasail/fp8`, `nebius/fp8`, `digitalocean`.
+  Order on Fly: `deepinfra/fp8,coreweave/fp8,parasail/fp8`.
+- **`MODEL_PRO_ZDR`, on by default.** Every Pro call sends `zdr: true` with `data_collection: "deny"`, so
+  even OpenRouter's own fallback between routes stays within routes that neither train on nor keep the
+  text. A Pro provider order with any other route is refused at start (`/health › tiers.pro_problem`)
+  and Pro falls back to the free model, without advertising "Smarter answers". Free calls are not
+  changed (they already send `data_collection: "deny"`).
+- **Fallback for Pro is the free DeepSeek on Together** (zero retention), never Gemini, whose route has
+  no zero-retention option.
+- **Images.** The Pro model reads text only. A Pro Generate, Fix or steer that carries images is answered
+  by the free model, which reads them (logged `model=pro_free:images`; no Pro action used for Generate).
+- Checked live on 2026-12-12 with the exact Pro configuration: a structured repair call (1.6 s) and a
+  streamed answer (first token 0.7 s) both succeeded; `tools/verify-routes.mjs` shows no difference for
+  this model. It still reports 6 older differences on other models' unused routes (e.g. `deepseek` and
+  `novita/fp8` no longer offered for the free model), none in a configured route order.

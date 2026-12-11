@@ -246,3 +246,13 @@ process the same conversation text to correct misheard words and suggest questio
 creator-referral note above says Device ID "not linked to the user"; because the app hands InfluTo the
 `nb_` customer id, it should be declared **linked** to the (pseudonymous) user, still not used for
 tracking (InfluTo audit, 2026-12-11).
+
+**Pro model and data retention (2026-12-12).** `MODEL_PRO=deepseek/deepseek-v4-pro-0813`, served only
+through OpenRouter routes listed as zero data retention, with `zdr: true` and `data_collection: deny`
+on every Pro call (`MODEL_PRO_ZDR`, on by default; see DECISIONS). Free calls keep `data_collection:
+deny` (no training) as before. Suggested privacy-policy sentence (draft, for the owner):
+
+> Neverblank Pro features (answers, question correction, Fix answer, "Where it's going" and Ask Next)
+> send the text of your conversation, your notes and the excerpts of files you attach to our AI
+> provider only to produce the result you asked for. For Pro, requests are routed only to model hosts
+> that commit to zero data retention and do not train on your content; audio never leaves your device.

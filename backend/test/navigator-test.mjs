@@ -18,6 +18,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
 import { capabilitiesFor, resolveTiers, tierSettingsFromEnv } from "../tiers.mjs";
+import { acceptsImages, openRouterModel, routeCapability } from "../capabilities.mjs";
+import { providerRouting } from "../config.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, shortHash, utcDay } from "../limits.mjs";
 import { acceptRepair, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
 import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAskNext, searchInput } from "../navigator.mjs";
@@ -65,6 +67,40 @@ console.log("tiers and capability flags");
   check("flags switch features on", caps.question_repair && caps.fix_answer && caps.steer && caps.ask_next && caps.smarter_model);
   check("web_search stays false without a provider, even when its flag is on", caps.web_search === false);
   check("each flag is independent", capabilitiesFor(pro, tierSettingsFromEnv({ FEATURE_STEER: "1" })).fix_answer === false);
+}
+
+console.log("the Pro model (deepseek/deepseek-v4-pro-0813) and zero data retention");
+{
+  const PRO_MODEL = "deepseek/deepseek-v4-pro-0813";
+  const ORDER = "deepinfra/fp8,coreweave/fp8,parasail/fp8";
+  const entry = openRouterModel(PRO_MODEL);
+  check("registry: the Pro model is registered, text only", entry && !acceptsImages(PRO_MODEL) && entry.inputModalities.join() === "text");
+  check("registry: every Pro route is zero data retention and enforces structured output (repair, Ask Next)",
+    Object.values(entry.routes).length >= 3 && Object.values(entry.routes).every((r) => r.zdr === true && r.structuredOutputs === true));
+  check("registry: the free model's Together route is marked zero retention, DeepSeek's own is not",
+    routeCapability(FREE_DEFAULT, "together").zdr === true && routeCapability(FREE_DEFAULT, "deepseek").zdr !== true);
+
+  const settings = tierSettingsFromEnv({ MODEL_PRO: PRO_MODEL, MODEL_PRO_PROVIDER_ORDER: ORDER });
+  check("MODEL_PRO_ZDR is on unless set", settings.modelProZdr === true && tierSettingsFromEnv({ MODEL_PRO_ZDR: "0" }).modelProZdr === false);
+  const t = resolveTiers({ operator: OPERATOR, settings });
+  check("MODEL_PRO + provider order: the smarter model on exactly those routes, reasoning off",
+    t.smarterModel && t.pro.answer_model_id === PRO_MODEL && t.pro.answer_provider_order.join() === ORDER && t.pro.reasoning_enabled === false);
+  const routing = providerRouting(t.pro, t.pro.answer_provider_order);
+  check("every Pro call asks OpenRouter for zero retention and no training (zdr + data_collection deny)",
+    routing.zdr === true && routing.data_collection === "deny" && routing.order.join() === ORDER && routing.require_parameters === true);
+  check("the Pro model falls back to the free model on its zero-retention route (not Gemini)",
+    t.pro.fallback_model_id === FREE_DEFAULT && t.pro.fallback_provider_order.join() === "together");
+  check("the free model as Pro uses it: zero retention, falls back only to itself",
+    t.proFree.zdr === true && t.proFree.answer_model_id === FREE_DEFAULT && t.proFree.fallback_model_id === FREE_DEFAULT && !t.proFreeProblem);
+  check("free users are unchanged: no zdr flag, the Gemini fallback stays", !t.free.zdr && t.free.fallback_model_id === STAND_IN_PRO && !providerRouting(t.free, t.free.answer_provider_order).zdr);
+
+  const notZdr = resolveTiers({ operator: OPERATOR, settings: tierSettingsFromEnv({ MODEL_PRO: PRO_MODEL, MODEL_PRO_PROVIDER_ORDER: "deepseek" }) });
+  check("a provider order with a route that is not zero retention is refused: no smarter model, reported",
+    !notZdr.smarterModel && /not a zero-data-retention route/.test(notZdr.proProblem));
+  const typo = resolveTiers({ operator: OPERATOR, settings: tierSettingsFromEnv({ MODEL_PRO: PRO_MODEL, MODEL_PRO_PROVIDER_ORDER: "DeepInfra" }) });
+  check("a display name instead of a route slug is refused, not silently ignored", !typo.smarterModel && /DeepInfra/.test(typo.proProblem));
+  const off = resolveTiers({ operator: OPERATOR, settings: tierSettingsFromEnv({ MODEL_PRO: PRO_MODEL, MODEL_PRO_ZDR: "0" }) });
+  check("MODEL_PRO_ZDR=0: the Pro model without the zero-retention flag", off.smarterModel && !off.pro.zdr && off.proFree === off.free);
 }
 
 console.log("caps: per interview, ceiling, sub-limits, burst, rollover");
@@ -464,6 +500,33 @@ try {
   check("Pro Generate with MODEL_PRO unset: free model, not counted",
     (await drain(await post("/v1/copilot/answer", auth(plainPro), { ...page, generationKey: "u1" }))).status === 200 && await logged(/copilot\/answer -> 200 \d+ms auth=installation basis=pro outcome=done\n/));
   check("free Generate unchanged: one free draft used", (await drain(await post("/v1/copilot/answer", auth(plain), { ...page, generationKey: "f1" }))).status === 200 && (await accessOf(plain)).free_answers.used === 1);
+  await stop(server);
+
+  // ---- 2b. The production Pro model and route list (2026-12-12). ----------------------------------
+  console.log("server: MODEL_PRO=deepseek/deepseek-v4-pro-0813 on zero-retention routes");
+  server = startServer({ ...ALL_ON, MODEL_PRO: "deepseek/deepseek-v4-pro-0813", MODEL_PRO_PROVIDER_ORDER: "deepinfra/fp8,coreweave/fp8,parasail/fp8" });
+  await waitForHealth();
+  const proHealth = await (await fetch(`${base}/health`)).json();
+  check("/health: the Pro model, its routes and zero retention",
+    proHealth.tiers.model_pro === "deepseek/deepseek-v4-pro-0813" && proHealth.tiers.pro_provider_order.join() === "deepinfra/fp8,coreweave/fp8,parasail/fp8" && proHealth.tiers.pro_zdr === true && proHealth.tiers.pro_problem === null);
+  const v4pro = await makePro();
+  check("/v1/access: smarter_model true", (await accessOf(v4pro)).capabilities.smarter_model === true);
+  check("Pro Generate (text): the smarter model",
+    (await drain(await post("/v1/copilot/answer", auth(v4pro), { ...page, generationKey: "v4-1" }))).status === 200 && await logged(/copilot\/answer -> 200 \d+ms auth=installation basis=pro outcome=done model=smart\b/));
+  const withImage = { ...page, generationKey: "v4-2", images: [{ mime: "image/png", data: "iVBORw0KGgo=" }] };
+  check("Pro Generate with an image: the free model, which can read it (never dropped by the text-only Pro model)",
+    (await drain(await post("/v1/copilot/answer", auth(v4pro), withImage))).status === 200 && await logged(/copilot\/answer -> 200 \d+ms auth=installation basis=pro outcome=done model=pro_free:images\b/));
+  check("Fix answer with an image: the free model too",
+    (await drain(await post("/v1/navigator/fix", auth(v4pro), { ...REQUESTS.fix[1], images: withImage.images }))).status === 200 && await logged(/navigator\/fix -> 200 \d+ms auth=installation basis=pro outcome=done model=pro_free:images\b/));
+  await stop(server);
+
+  console.log("server: a provider order that is not zero retention");
+  server = startServer({ ...ALL_ON, MODEL_PRO: "deepseek/deepseek-v4-pro-0813", MODEL_PRO_PROVIDER_ORDER: "deepseek" });
+  await waitForHealth();
+  const refusedHealth = await (await fetch(`${base}/health`)).json();
+  check("the server still starts; MODEL_PRO is not used and the reason is shown",
+    refusedHealth.tiers.model_pro === null && /zero-data-retention/.test(refusedHealth.tiers.pro_problem));
+  check("/v1/access: smarter_model false, so the paywall does not advertise it", (await accessOf(await install())).capabilities.smarter_model === false);
   await stop(server);
 
   // ---- 3. The spend breaker and cost alerts. --------------------------------------------------------

@@ -198,6 +198,7 @@ const baseConfig = tiers.free;
 if (tierSettings.modelPro && !tiers.smarterModel) {
   console.log(`  MODEL_PRO not used: ${tiers.proProblem}. Pro answers use ${baseConfig.answer_model_id}; smarter_model=false.`);
 }
+if (tierSettings.modelProZdr && tiers.proFreeProblem) console.log(`  MODEL_PRO_ZDR: ${tiers.proFreeProblem}. Pro calls are not limited to zero-retention routes.`);
 if (tiers.budgetProblem) console.log(`  MODEL_BUDGET not used: ${tiers.budgetProblem}. The soft budget keeps ${baseConfig.answer_model_id}.`);
 const keyFor = (provider) => (provider === "openrouter" ? OPENROUTER_API_KEY : OPENAI_API_KEY);
 const providerMode = FAKE ? "fake" : keyFor(baseConfig.text_provider) ? "configured" : "unconfigured";
@@ -309,16 +310,32 @@ function takeProAction(caller, response, kind, interviewID) {
  * The model configuration for a Pro Generate: the smarter model while this interview's allowance and
  * the burst limit allow, else the free model with a quiet notice. Never refuses.
  */
-function proGenerateTier(caller, response, interviewID) {
+function proGenerateTier(caller, response, body) {
   const meta = (response.meta ??= {});
-  if (!tiers.pro || !caller?.installation) return { config: baseConfig };
-  const refused = takeProAction(caller, response, "generate", interviewID);
+  if (!tiers.pro || !caller?.installation) return { config: tiers.proFree };
+  // Images the smarter model cannot read: the free model answers, and no Pro action is used.
+  if (proConfigFor(body) !== tiers.pro) {
+    meta.model_tier = "pro_free:images";
+    return { config: tiers.proFree };
+  }
+  const refused = takeProAction(caller, response, "generate", body.interviewID);
   if (refused) {
     meta.model_tier = `pro_free:${refused.reason}`;
-    return { config: baseConfig, notice: LIMIT_MESSAGES[refused.reason] };
+    return { config: tiers.proFree, notice: LIMIT_MESSAGES[refused.reason] };
   }
   meta.model_tier = "smart";
   return { config: tiers.pro };
+}
+
+/**
+ * The model configuration for a Pro request (2026-12-12). The smarter model, unless the request carries
+ * images it cannot read — then the free model, which can, so a Pro user's screenshot is never dropped.
+ * Every configuration returned here keeps MODEL_PRO_ZDR's zero data retention.
+ */
+function proConfigFor(body) {
+  if (!tiers.pro) return tiers.proFree;
+  const hasImages = Array.isArray(body?.images) && body.images.length > 0;
+  return hasImages && !acceptsImages(tiers.pro.answer_model_id) ? tiers.proFree : tiers.pro;
 }
 
 /**
@@ -1460,7 +1477,8 @@ async function handleReview(request, response, caller) {
 // ---------------------------------------------------------------------------------------------
 
 /** The configuration a Pro navigator call uses: the smarter model when configured, else the free one. */
-const navigatorConfig = () => tiers.pro ?? baseConfig;
+// Navigator calls are Pro only, so they use the Pro configurations (zero retention with MODEL_PRO_ZDR).
+const navigatorConfig = () => tiers.pro ?? tiers.proFree;
 
 /**
  * One structured (JSON-schema) call, on the smarter model with one attempt on the free model if it
@@ -1480,9 +1498,9 @@ async function structuredCall(response, { messages, schema, schemaName, maxToken
   };
   const first = navigatorConfig();
   let outcome = await attempt(first);
-  if (!outcome.ok && first !== baseConfig && !signal.aborted) {
+  if (!outcome.ok && first !== tiers.proFree && !signal.aborted) {
     meta.model_tier = "smart_fallback";
-    outcome = await attempt(baseConfig);
+    outcome = await attempt(tiers.proFree);
   }
   return outcome;
 }
@@ -1583,8 +1601,9 @@ async function handleFix(request, response, caller) {
   const parsed = await navigatorBody(request, response, applyFix, MAX_ANSWER_BODY_BYTES);
   if (!parsed) return;
   if (!(await navigatorGate(caller, response, { feature: "fix_answer", kind: "fix", interviewID: parsed.body.interviewID }))) return;
-  response.meta.model_tier = tiers.pro ? "smart" : "free";
-  return streamAnswerResponse(request, response, caller, parsed.input, { config: navigatorConfig() });
+  const config = proConfigFor(parsed.input);
+  response.meta.model_tier = config === tiers.pro ? "smart" : tiers.pro ? "pro_free:images" : "free";
+  return streamAnswerResponse(request, response, caller, parsed.input, { config });
 }
 
 /** Steer: "Where it's going" or "Shorter" — streamed like Generate. */
@@ -1592,8 +1611,9 @@ async function handleSteer(request, response, caller) {
   const parsed = await navigatorBody(request, response, applySteer, MAX_ANSWER_BODY_BYTES);
   if (!parsed) return;
   if (!(await navigatorGate(caller, response, { feature: "steer", kind: "steer", interviewID: parsed.body.interviewID }))) return;
-  response.meta.model_tier = tiers.pro ? "smart" : "free";
-  return streamAnswerResponse(request, response, caller, parsed.input, { config: navigatorConfig() });
+  const config = proConfigFor(parsed.input);
+  response.meta.model_tier = config === tiers.pro ? "smart" : tiers.pro ? "pro_free:images" : "free";
+  return streamAnswerResponse(request, response, caller, parsed.input, { config });
 }
 
 /** Ask Next: one cue and up to three questions the user could ask, each grounded in the transcript. */
@@ -1693,7 +1713,7 @@ async function handleAnswer(request, response, caller) {
   // Pro: the smarter model within this interview's allowance, else the free model (never refused).
   // Free: the free model, or the cheapest one once the soft daily budget is reached. Operator: free.
   let tier = { config: baseConfig };
-  if (response.meta?.basis === "pro") tier = proGenerateTier(caller, response, body.interviewID);
+  if (response.meta?.basis === "pro") tier = proGenerateTier(caller, response, body);
   else if (response.meta?.basis === "free" && spend.state() === "soft") { tier = { config: tiers.budget }; response.meta.model_tier = "budget"; }
   return streamAnswerResponse(request, response, caller, body, tier);
 }
@@ -1983,6 +2003,8 @@ const server = createServer(async (request, response) => {
         tiers: {
           model_free: baseConfig.answer_model_id,
           model_pro: tiers.pro?.answer_model_id ?? null,
+          pro_provider_order: tiers.pro?.answer_provider_order ?? [],
+          pro_zdr: Boolean(tiers.proFree.zdr),
           pro_problem: tiers.proProblem,
           model_budget: tiers.budget.answer_model_id,
           capabilities: capabilities(),
