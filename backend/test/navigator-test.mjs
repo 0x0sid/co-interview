@@ -357,7 +357,7 @@ const REQUESTS = {
 try {
   // ---- 1. Everything on, smarter model set, small caps. -------------------------------------------
   console.log("server: features on, MODEL_PRO set, cap 4 per interview, ceiling 6");
-  server = startServer({ ...ALL_ON, MODEL_PRO: STAND_IN_PRO, PRO_PER_INTERVIEW_DAILY_CAP: "4", PRO_DAILY_CEILING: "6", PRO_FIX_PER_INTERVIEW_DAILY_CAP: "3" });
+  server = startServer({ ...ALL_ON, MODEL_PRO: STAND_IN_PRO, PRO_PER_INTERVIEW_DAILY_CAP: "4", PRO_DAILY_CEILING: "6", PRO_FIX_PER_INTERVIEW_DAILY_CAP: "3", COINTERVIEW_FAKE_REPAIR_DELAY_MS: "3000", REPAIR_MODEL_TIMEOUT_MS: "1000" });
   await waitForHealth();
   const free = await install();
   const freeAccess = await accessOf(free);
@@ -380,8 +380,14 @@ try {
   const pro = await makePro();
   const repaired = await (await post(...REQUESTS.repair.slice(0, 1), auth(pro), REQUESTS.repair[1])).json();
   check("repair: Pro → 200, Klotkod → Claude Code", repaired.question === "Have you worked with Claude Code?" && repaired.changed === true && repaired.heard === "Have you worked with Klotkod?");
+  check("repair: a sure match is final: no model call, answered at once", repaired.source === "matcher" && await logged(/navigator\/repair -> 200 (\d+)ms .*model=matcher\b/));
   const unchanged = await (await post("/v1/navigator/repair", auth(pro), { question: "What did you learn from the outage?", context: CONTEXT })).json();
-  check("repair: nothing misheard → unchanged", unchanged.changed === false && unchanged.question === "What did you learn from the outage?");
+  check("repair: nothing misheard → unchanged, no model call", unchanged.changed === false && unchanged.question === "What did you learn from the outage?" && unchanged.source === "matcher");
+  const startedUnsure = Date.now();
+  const unsureReply = await (await post("/v1/navigator/repair", auth(pro), { question: "How did you scale the database during the outage?", context: CONTEXT })).json();
+  const unsureMs = Date.now() - startedUnsure;
+  check("repair: unsure → the model, but a slow model is cut at ~1 s and the matcher's answer stands",
+    unsureMs >= 900 && unsureMs < 1600 && unsureReply.source === "matcher_fallback" && unsureReply.changed === false && unsureReply.question === "How did you scale the database during the outage?", `(${unsureMs} ms, ${unsureReply.source})`);
   const fixed = await drain(await post(...REQUESTS.fix.slice(0, 1), auth(pro), REQUESTS.fix[1]));
   check("fix: Pro → 200, streamed like Generate", fixed.status === 200 && /"type":"delta"/.test(fixed.text_) && /"type":"done"/.test(fixed.text_));
   check("request log: fix used the smarter model", await logged(/navigator\/fix -> 200 \d+ms auth=installation basis=pro outcome=done model=smart/));
@@ -391,6 +397,10 @@ try {
   check("suggest (Ask Next): Pro → 200 with a cue and grounded questions",
     suggested.tag === "vague" && suggested.questions.length === 1 && REQUESTS.suggest[1].transcript.toLowerCase().includes(suggested.questions[0].based_on.toLowerCase()));
   check("Pro calls use no free draft", (await accessOf(pro)).free_answers.used === 0);
+  const shorterPro = await makePro();
+  const shorter = await drain(await post("/v1/copilot/answer", auth(shorterPro), { ...page, interviewID: "S", requestedAction: "Say the same answer again in two sentences at most.", generationKey: "short-1" }));
+  check("the free \"Make it shorter\" chip, tapped by Pro, uses the smarter model (no separate Pro chip)",
+    shorter.status === 200 && await logged(/copilot\/answer -> 200 \d+ms auth=installation basis=pro outcome=done model=smart/));
   check("the old /v1/followups/suggest is gone (404)", (await post("/v1/followups/suggest", auth(pro), { story: "x" })).status === 404);
   check("search: Pro → 404 feature_off (interface only)", (await post("/v1/navigator/search", auth(pro), { query: "What is an agent harness?" })).status === 404);
 

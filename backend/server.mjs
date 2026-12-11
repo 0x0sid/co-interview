@@ -244,6 +244,9 @@ const proLimits = new ProLimits(accessStore.db, limitSettings);
 const spend = new SpendTracker(accessStore.db, limitSettings, { notify: makeWebhookNotifier(limitSettings.alertWebhook) });
 // Development fake only: what each fake model call "costs", so the breaker can be tested.
 const FAKE_COST_USD = FAKE ? Number(process.env.COINTERVIEW_FAKE_COST_USD ?? 0) : 0;
+// Question repair's model step: only for an unsure match, and never longer than this (owner, 2026-12-11).
+const REPAIR_MODEL_TIMEOUT_MS = Number(process.env.REPAIR_MODEL_TIMEOUT_MS ?? 1000);
+const FAKE_REPAIR_DELAY_MS = FAKE ? Number(process.env.COINTERVIEW_FAKE_REPAIR_DELAY_MS ?? 0) : 0;
 const FREE_PAUSED_MESSAGE = "Free drafts are paused for today because of high demand. They're back after midnight UTC. Pro keeps working.";
 
 /** What this server can do for Pro right now. The app advertises only what is true here. */
@@ -1540,10 +1543,39 @@ async function handleRepair(request, response, caller) {
     response.meta.outcome = result.changed ? "repaired" : "unchanged";
     send(response, 200, { version: REPAIR_VERSION, heard: input.question, ...result, candidates: matched.unsure });
   };
-  if (FAKE) return reply({ question: matched.question, changed: matched.changes.length > 0, unsure: matched.unsure.length > 0, source: "matcher" });
-  return runStructured(request, response, {
-    messages: buildRepairMessages({ ...input, matched }), schema: REPAIR_SCHEMA, schemaName: "question_repair", maxTokens: 300, timeoutMs: 4_000,
-  }, (result) => reply(acceptRepair(result, { ...input, matched })));
+  const fromMatcher = (source) => ({ question: matched.question, changed: matched.changes.length > 0, unsure: matched.unsure.length > 0, source });
+  // **Repair must not slow Generate (owner, 2026-12-11).** When the offline matcher is sure — it
+  // found nothing doubtful, whether or not it changed something — its answer is final and no model is
+  // called. Only an unsure match goes to the model, with a 1 s limit; past that, or on any failure,
+  // the matcher's answer stands. Repair never returns an error for a provider problem.
+  if (!matched.unsure.length) {
+    response.meta.model_tier = "matcher";
+    return reply(fromMatcher("matcher"));
+  }
+  if (FAKE && !FAKE_REPAIR_DELAY_MS) return reply(fromMatcher("matcher"));
+  const config = navigatorConfig();
+  if (!FAKE && (config.text_provider !== "openrouter" || !keyFor(config.text_provider))) return reply(fromMatcher("matcher_fallback"));
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REPAIR_MODEL_TIMEOUT_MS);
+  request.on("close", () => controller.abort());
+  try {
+    if (FAKE) {
+      // Development fake: a model that takes FAKE_REPAIR_DELAY_MS, to test the time limit.
+      await new Promise((resolve) => { const t = setTimeout(resolve, FAKE_REPAIR_DELAY_MS); controller.signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }); });
+      if (controller.signal.aborted) { response.meta.model_tier = "matcher_timeout"; return reply(fromMatcher("matcher_fallback")); }
+      return reply(fromMatcher("model"));
+    }
+    const outcome = await structuredCall(response, {
+      messages: buildRepairMessages({ ...input, matched }), schema: REPAIR_SCHEMA, schemaName: "question_repair", maxTokens: 200, signal: controller.signal,
+    });
+    if (!outcome.ok) return reply(fromMatcher("matcher_fallback"));
+    return reply(acceptRepair(outcome.result, { ...input, matched }));
+  } catch {
+    if (controller.signal.aborted) response.meta.model_tier = "matcher_timeout";
+    return reply(fromMatcher("matcher_fallback"));
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /** Fix answer: wrong question, discussion moved on, or wrong detail — streamed like Generate. */
