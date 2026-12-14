@@ -105,7 +105,9 @@ export class ProLimits {
   }
 
   /**
-   * Takes one Pro action of `kind` ("generate" | "fix" | "steer" | "ask_next") for an interview.
+   * Takes one Pro action of `kind` ("generate" | "fix" | "steer" | "ask_next" | "alternatives") for an
+   * interview. "alternatives" (Fix answer's "Did they ask…?", 2026-12-14) obeys the burst limit and the
+   * daily ceiling and counts toward the ceiling, but not toward the per-interview allowance the user sees.
    * Returns `{ ticket }` or `{ refused: reason, retryAfterMs }`. Atomic for the daily counts.
    */
   take(installationID, interviewKey, kind) {
@@ -130,14 +132,14 @@ export class ProLimits {
       const usage = this.usage(installationID, interviewKey);
       let refused = null;
       if (usage.dailyActions >= s.dailyCeiling) refused = "daily_ceiling";
-      else if (usage.interviewActions >= s.perInterviewDailyCap) refused = "interview_cap";
+      else if (kind !== "alternatives" && usage.interviewActions >= s.perInterviewDailyCap) refused = "interview_cap";
       else if (kind === "fix" && usage.interviewFixes >= s.fixPerInterviewDailyCap) refused = "fix_cap";
       if (refused) {
         this.db.exec("COMMIT");
         return { refused, retryAfterMs: untilMidnight };
       }
       const fix = kind === "fix" ? 1 : 0;
-      this.db.prepare(
+      if (kind !== "alternatives") this.db.prepare(
         `INSERT INTO pro_interview_usage (installation_id, interview_key, day, actions, fixes) VALUES (?, ?, ?, 1, ?)
          ON CONFLICT(installation_id, interview_key, day) DO UPDATE SET actions = actions + 1, fixes = fixes + ?`
       ).run(installationID, interviewKey, day, fix, fix);
@@ -162,7 +164,7 @@ export class ProLimits {
   release(ticket) {
     if (!ticket) return;
     const fix = ticket.kind === "fix" ? 1 : 0;
-    this.db.prepare(
+    if (ticket.kind !== "alternatives") this.db.prepare(
       "UPDATE pro_interview_usage SET actions = MAX(actions - 1, 0), fixes = MAX(fixes - ?, 0) WHERE installation_id = ? AND interview_key = ? AND day = ?"
     ).run(fix, ticket.installationID, ticket.interviewKey, ticket.day);
     this.db.prepare("UPDATE pro_daily_usage SET actions = MAX(actions - 1, 0) WHERE installation_id = ? AND day = ?")

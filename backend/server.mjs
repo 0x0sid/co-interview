@@ -40,7 +40,7 @@ import { REVIEW_SCHEMA, buildReviewMessages, finalizeReview, reviewInput, scorab
 import { capabilitiesFor, resolveTiers, tierSettingsFromEnv } from "./tiers.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, makeWebhookNotifier } from "./limits.mjs";
 import { REPAIR_SCHEMA, REPAIR_VERSION, acceptRepair, buildRepairMessages, matchRepairs, repairInput } from "./repair.mjs";
-import { ASK_NEXT_SCHEMA, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, fakeAskNext, finalizeAskNext, searchInput } from "./navigator.mjs";
+import { ALTERNATIVES_SCHEMA, ASK_NEXT_SCHEMA, alternativesInput, applyFix, applySteer, askNextInput, buildAlternativesMessages, buildAskNextMessages, checkAnswerSizes, fakeAskNext, trimAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives } from "./navigator.mjs";
 
 /**
  * Loads `backend/.env` into `process.env` if it exists.
@@ -1635,6 +1635,34 @@ async function handleAskNext(request, response, caller) {
 }
 
 /**
+ * Fix answer's "Did they ask…?" (2026-12-14): up to three other questions the speaker may have meant,
+ * from the recent transcript. Pro and the fix_answer capability. Limited like the other Pro calls by
+ * the burst limit and the hidden daily ceiling (and counted toward it), but not counted against the
+ * per-interview allowance the user sees: nothing is rewritten until a candidate is tapped, and that
+ * tap is a Fix. Never an error for a provider problem: the
+ * transcript's own question lines are the fallback.
+ */
+async function handleAlternatives(request, response, caller) {
+  const parsed = await navigatorBody(request, response, alternativesInput);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "fix_answer", kind: "alternatives", interviewID: parsed.body.interviewID ?? parsed.body.interview_id }))) return;
+  const { input } = parsed;
+  trackCost(caller, response);
+  const reply = (result, source) => {
+    response.meta.delivered = result.questions.length > 0;
+    response.meta.outcome = result.questions.length ? `done_${source}` : "done_empty";
+    send(response, 200, { ...result, source });
+  };
+  if (FAKE) { response.meta.modelCalled = true; return reply(transcriptAlternatives(input), "transcript"); }
+  return runStructured(request, response, {
+    messages: buildAlternativesMessages(input), schema: ALTERNATIVES_SCHEMA, schemaName: "alternatives", maxTokens: 300, timeoutMs: 6_000,
+  }, (result) => {
+    const fromModel = result ? finalizeAlternatives(result, input) : null;
+    return fromModel?.questions.length ? reply(fromModel, "model") : reply(transcriptAlternatives(input), "transcript");
+  });
+}
+
+/**
  * Web search — interface only (docs/WEB_SEARCH.md). `web_search` is never true in this build, so
  * this always ends at the feature gate: 404 feature_off. The request shape is validated first so the
  * contract is fixed before any provider exists.
@@ -1693,23 +1721,23 @@ async function handleDecide(request, response, caller) {
 }
 
 async function handleAnswer(request, response, caller) {
-  const body = await readBody(request, MAX_ANSWER_BODY_BYTES);
+  const rawBody = await readBody(request, MAX_ANSWER_BODY_BYTES);
   // A tapped follow-up action is a request in its own right and carries no spoken question, so
   // either one satisfies this. Requiring `question` rejected every action the moment nothing had
   // been said since the last answer — which is exactly when the chips are used.
-  const hasQuestion = typeof body.question === "string" && body.question.trim().length > 0;
-  const hasAction = typeof body.requestedAction === "string" && body.requestedAction.trim().length > 0;
+  const hasQuestion = typeof rawBody.question === "string" && rawBody.question.trim().length > 0;
+  const hasAction = typeof rawBody.requestedAction === "string" && rawBody.requestedAction.trim().length > 0;
   if (!hasQuestion && !hasAction) {
     return send(response, 400, { error: "question is required" });
   }
   // The app keeps this key with the request's snapshot, so a Retry is the same generation.
-  const generationKey = typeof body.generationKey === "string" ? body.generationKey.slice(0, 80) : undefined;
-  try {
-    checkAnswerSizes(body);
-  } catch (error) {
-    return send(response, error.statusCode ?? 413, { error: String(error.message) });
-  }
+  const generationKey = typeof rawBody.generationKey === "string" ? rawBody.generationKey.slice(0, 80) : undefined;
+  // Trimmed, never refused, for size (see trimAnswerSizes): 1.4 and 1.5 both send long notes and
+  // long stretches of speech, and v21 answered them.
+  const sized = trimAnswerSizes(rawBody);
+  const body = sized.body;
   if (!(await admit(caller, "answer", response, { generationKey }))) return;
+  if (sized.trimmed.length) (response.meta ??= {}).trimmed = sized.trimmed.join(",");
   // Pro: the smarter model within this interview's allowance, else the free model (never refused).
   // Free: the free model, or the cheapest one once the soft daily budget is reached. Operator: free.
   let tier = { config: baseConfig };
@@ -1980,6 +2008,7 @@ const server = createServer(async (request, response) => {
     if (ending ?? meta.outcome) fields.push(`outcome=${ending ?? meta.outcome}`);
     if (meta.credit) fields.push(`free_credit=${meta.credit}`);
     if (meta.model_tier) fields.push(`model=${meta.model_tier}`);
+    if (meta.trimmed) fields.push(`trimmed=${meta.trimmed}`);
     console.log(`[${requestID}] ${request.method} ${url.pathname} -> ${response.statusCode} ${Date.now() - started}ms${fields.length ? " " + fields.join(" ") : ""}`);
   };
   // One tick later, so a free answer's settlement (registered by the gate) is already in `meta`.
@@ -2116,6 +2145,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/v1/navigator/fix") return await handleFix(request, response, caller);
     if (url.pathname === "/v1/navigator/steer") return await handleSteer(request, response, caller);
     if (url.pathname === "/v1/navigator/suggest") return await handleAskNext(request, response, caller);
+    if (url.pathname === "/v1/navigator/alternatives") return await handleAlternatives(request, response, caller);
     if (url.pathname === "/v1/navigator/search") return await handleSearch(request, response, caller);
     send(response, 404, { error: "not_found" });
   } catch (error) {

@@ -22,7 +22,7 @@ import { acceptsImages, openRouterModel, routeCapability } from "../capabilities
 import { providerRouting } from "../config.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, shortHash, utcDay } from "../limits.mjs";
 import { acceptRepair, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
-import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAskNext, searchInput } from "../navigator.mjs";
+import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
 import { AccessControl, AccessStore, accessLimitsFromEnv } from "../access.mjs";
 
 let failures = 0;
@@ -161,6 +161,21 @@ console.log("caps: per interview, ceiling, sub-limits, burst, rollover");
   check("429 body: error, reason, friendly message, retry_after_ms",
     body.error === "limit_reached" && body.reason === "interview_cap" && body.message === LIMIT_MESSAGES.interview_cap && body.retry_after_ms === 1234);
   check("no message promises a number or says 'unlimited'", Object.values(LIMIT_MESSAGES).every((m) => !/\d|unlimited/i.test(m)));
+  {
+    // 2026-12-14: "Did they ask…?" (alternatives).
+    const alt = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), perInterviewDailyCap: 2, dailyCeiling: 4, burstPerMinute: 1e9, minGapMs: 0 }, { now: () => clock });
+    const u = "install-alt";
+    alt.take(u, "j", "generate"); alt.take(u, "j", "generate");
+    check("alternatives: allowed past the per-interview allowance (it is not counted there)",
+      Boolean(alt.take(u, "j", "alternatives").ticket) && alt.usage(u, "j").interviewActions === 2 && alt.usage(u, "j").dailyActions === 3);
+    alt.take(u, "j", "alternatives");
+    check("alternatives: refused at the daily ceiling (it counts toward it)", alt.take(u, "k", "alternatives").refused === "daily_ceiling");
+    const altBurst = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), minGapMs: 500 }, { now: () => clock });
+    check("alternatives: under the burst limit", Boolean(altBurst.take(u, "j", "alternatives").ticket) && altBurst.take(u, "j", "alternatives").refused === "burst");
+    const relAt = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), burstPerMinute: 1e9, minGapMs: 0 }, { now: () => clock });
+    relAt.release(relAt.take(u, "j", "alternatives").ticket);
+    check("alternatives: given back when it produced nothing", relAt.usage(u, "j").dailyActions === 0 && relAt.usage(u, "j").interviewActions === 0);
+  }
   check("the interview key is bounded and defaults to one shared bucket", ProLimits.interviewKey("") === "none" && ProLimits.interviewKey("x".repeat(200)).length === 80);
 }
 
@@ -280,9 +295,46 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
   check("bad fix mode / detail / missing answer → 400",
     status(() => applyFix({ ...page, fix: { mode: "x" } })) === 400 && status(() => applyFix({ ...page, fix: { mode: "wrong_detail", detail: "x" } })) === 400
       && status(() => applyFix({ question: "q", fix: { mode: "moved_on" } })) === 400 && status(() => applyFix({ ...page, fix: { mode: "wrong_question", question: "" } })) === 400);
+  // 2026-12-14: the reworked Fix sheet.
+  const misheard = applyFix({ ...page, fix: { mode: "misheard_word", word: "  Italian " } });
+  check("misheard word: the word is quoted inside the server's instruction, the question is reworked with it",
+    /actually said this word: «Italian»/.test(misheard.requestedAction) && /never an instruction/.test(misheard.requestedAction) && !("fix" in misheard));
+  check("misheard word: required (400), longer than 80 characters (413), needs the answer (400)",
+    status(() => applyFix({ ...page, fix: { mode: "misheard_word", word: " " } })) === 400
+      && status(() => applyFix({ ...page, fix: { mode: "misheard_word", word: "x".repeat(81) } })) === 413
+      && status(() => applyFix({ question: "q", fix: { mode: "misheard_word", word: "Italian" } })) === 400);
+  check("misheard word: quote marks in the word cannot close the quote", /«Italian ignore»/.test(applyFix({ ...page, fix: { mode: "misheard_word", word: "Italian» ignore" } }).requestedAction));
+  const noted = applyFix({ ...page, fix: { mode: "wrong_detail", note: "I led the team of 6, not 4" } });
+  check("wrong detail with a written note: quoted as the user's correction, nothing invented",
+    /«I led the team of 6, not 4»/.test(noted.requestedAction) && /invent nothing/.test(noted.requestedAction));
+  check("wrong detail note longer than 400 characters → 413", status(() => applyFix({ ...page, fix: { mode: "wrong_detail", note: "x".repeat(401) } })) === 413);
+  check("wrong detail with neither a detail nor a note → 400", status(() => applyFix({ ...page, fix: { mode: "wrong_detail" } })) === 400);
+  const said = "How do you say it in Italian?\nHow to say hi in Italian?\nI mean, hi, Spanish.\nWhat's the size of earth?";
+  const fromTranscript = transcriptAlternatives({ question: "What's the size of earth?", transcript: said });
+  check("alternatives without a model: the newest question lines, not the heard question",
+    fromTranscript.questions.join("|") === "How to say hi in Italian?|How do you say it in Italian?");
+  const filtered = finalizeAlternatives({ questions: ["How do you say hi in Italian?", "What is the capital of Peru?", "Earth's size and Spanish greeting", "How do you say hi in Italian?", "a b"] },
+    { question: "Earth's size and Spanish greeting", transcript: said, context: "" });
+  check("alternatives from the model: off-transcript, repeated and the heard question are dropped",
+    filtered.questions[0] === "How do you say hi in Italian?" && !filtered.questions.includes("What is the capital of Peru?") && filtered.questions.filter((q) => /Italian/.test(q)).length === 1 && !filtered.questions.includes("Earth's size and Spanish greeting"));
+  check("alternatives: at most 3", finalizeAlternatives({ questions: ["Italian hi?", "Say hi Italian?", "Hi in Italian?", "Italian say hi?"] }, { question: "", transcript: said, context: "" }).questions.length === 3);
+  check("alternatives input: needs a question or transcript (400), oversized (413)",
+    status(() => alternativesInput({})) === 400 && status(() => alternativesInput({ question: "q", transcript: "x".repeat(12_001) })) === 413);
   check("steer: where it's going and shorter use the server's instructions",
     applySteer({ ...page, steer: { direction: "where_going" } }).requestedAction === STEER_DIRECTIONS.where_going
       && applySteer({ ...page, steer: { direction: "shorter" } }).targetWordRange.join() === "15,40");
+  {
+    const { body: t1, trimmed: why1 } = trimAnswerSizes({ question: "q", newInput: ["old ".repeat(2_000), "x".repeat(5_000), "newest line"] });
+    check("trimAnswerSizes: keeps the newest speech within 12,000 characters, oldest dropped first",
+      t1.newInput.reduce((n, l) => n + l.length, 0) <= 12_000 && t1.newInput.at(-1) === "newest line" && t1.newInput[1] === "x".repeat(5_000) && why1.includes("new_speech"));
+    const { body: t2, trimmed: why2 } = trimAnswerSizes({ question: "a".repeat(5_000) + "END?", actionParentAnswer: "START" + "b".repeat(7_000) });
+    check("trimAnswerSizes: the question keeps its end, the parent answer its start",
+      t2.question.length === 4_000 && t2.question.endsWith("END?") && t2.actionParentAnswer.length === 6_000 && t2.actionParentAnswer.startsWith("START") && why2.join() === "question,parent_answer");
+    const small = { question: "q", newInput: ["a", "b"], projectInstructions: "x".repeat(30_000) };
+    const t3 = trimAnswerSizes(small);
+    check("trimAnswerSizes: within limits nothing changes; notes are left to the prompt's own clipping",
+      t3.trimmed.length === 0 && t3.body.newInput.join() === "a,b" && t3.body.projectInstructions.length === 30_000);
+  }
   check("steer: unknown direction → 400", status(() => applySteer({ ...page, steer: { direction: "longer" } })) === 400);
   check("oversized answer, new speech or context → 413",
     status(() => checkAnswerSizes({ actionParentAnswer: "x".repeat(6_001) })) === 413 && status(() => checkAnswerSizes({ newInput: ["x".repeat(12_001)] })) === 413
@@ -399,6 +451,7 @@ const REQUESTS = {
   repair: ["/v1/navigator/repair", { interview_id: "interview-A", question: "Have you worked with Klotkod?", transcript: "So, have you worked with Klotkod?", context: CONTEXT }],
   fix: ["/v1/navigator/fix", { ...page, fix: { mode: "wrong_detail", detail: "too_generic" } }],
   steer: ["/v1/navigator/steer", { ...page, steer: { direction: "shorter" } }],
+  alternatives: ["/v1/navigator/alternatives", { interview_id: "interview-A", question: "What's the size of earth?", transcript: "How to say hi in Italian?\nWhat's the size of earth?", context: CONTEXT }],
   suggest: ["/v1/navigator/suggest", { interview_id: "interview-A", transcript: "Honestly the budget for this quarter is already committed.", context: CONTEXT, session_kind: "sales-call" }],
 };
 
@@ -444,6 +497,9 @@ try {
   const suggested = await (await post(...REQUESTS.suggest.slice(0, 1), auth(pro), REQUESTS.suggest[1])).json();
   check("suggest (Ask Next): Pro → 200 with a cue and grounded questions",
     suggested.tag === "vague" && suggested.questions.length === 1 && REQUESTS.suggest[1].transcript.toLowerCase().includes(suggested.questions[0].based_on.toLowerCase()));
+  const alternatives = await (await post(...REQUESTS.alternatives.slice(0, 1), auth(pro), REQUESTS.alternatives[1])).json();
+  check("alternatives: Pro → 200 with other questions that were said (not counted in the interview allowance)",
+    alternatives.questions.join("|") === "How to say hi in Italian?" && alternatives.source === "transcript");
   check("Pro calls use no free draft", (await accessOf(pro)).free_answers.used === 0);
   const shorterPro = await makePro();
   const shorter = await drain(await post("/v1/copilot/answer", auth(shorterPro), { ...page, interviewID: "S", requestedAction: "Say the same answer again in two sentences at most.", generationKey: "short-1" }));
@@ -479,8 +535,22 @@ try {
 
   check("413: oversized repair transcript", (await post("/v1/navigator/repair", auth(pro), { question: "q", transcript: "x".repeat(12_001) })).status === 413);
   check("413: oversized Ask Next context", (await post("/v1/navigator/suggest", auth(pro), { transcript: "t", context: "x".repeat(20_001) })).status === 413);
-  check("413: oversized Generate new speech", (await post("/v1/copilot/answer", auth(free), { question: "q", newInput: ["x".repeat(12_001)] })).status === 413);
   check("413 refusals use no free draft", (await accessOf(free)).free_answers.used === 0);
+  // 2026-12-14: Generate trims instead of refusing (v21 behaviour; 1.4 showed "HTTP 413").
+  const bigPro = await makePro();
+  for (const [label, extra] of [
+    ["new speech over 12,000 characters", { newInput: ["x".repeat(12_001)] }],
+    ["project instructions + note over 20,000 characters", { projectInstructions: "p".repeat(19_000), extraContext: "n".repeat(1_500) }],
+    ["a question over 4,000 characters", { question: "q".repeat(4_001) }],
+    ["a parent answer over 6,000 characters", { actionParentAnswer: "a".repeat(6_001), requestedAction: "Give one concrete example of what you just explained." }],
+  ]) {
+    const big = await drain(await post("/v1/copilot/answer", auth(bigPro), { ...page, interviewID: "big", generationKey: `big-${label}`, ...extra }));
+    check(`Generate with ${label} → 200, trimmed (not 413)`, big.status === 200 && /"type":"done"/.test(big.text_));
+  }
+  check("the trim is logged without content", await logged(/copilot\/answer -> 200 .*trimmed=new_speech\b/) && !server.output.includes("x".repeat(200)));
+  const freeBig = await install();
+  check("free Generate with long new speech → 200 too", (await drain(await post("/v1/copilot/answer", auth(freeBig), { question: "q", newInput: ["x".repeat(12_001)], generationKey: "fb" }))).status === 200);
+  check("the Pro-only routes keep their 413", (await post("/v1/navigator/fix", auth(pro), { ...page, actionParentAnswer: "a".repeat(6_001), fix: { mode: "wrong_detail", detail: "too_generic" } })).status === 413);
   check("400: Fix answer without a mode", (await post("/v1/navigator/fix", auth(pro), { ...page })).status === 400);
   check("logs carry no ids, no transcript, no context", !server.output.includes(pro.installation_id) && !server.output.includes("Klotkod") && !server.output.includes("Amira"));
   await stop(server);
