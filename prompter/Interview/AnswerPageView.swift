@@ -120,9 +120,8 @@ struct AnswerPageView: View {
                     followUpsLink
                 }
 
-                if !isAutoScrolling {
-                    resumeFollowingButton
-                }
+                // No "Resume following" button (owner, 2026-12-14): after a manual scroll, following
+                // resumes on its own once the reading catches up with where the reader scrolled to.
             }
             // The floating toolbar sits over the bottom of the page, so the content gets its full
             // height back as padding: the last line of an answer and the Follow-ups link can always
@@ -440,12 +439,15 @@ struct AnswerPageView: View {
                         HStack(spacing: 6) {
                             Image(systemName: action.systemImage)
                                 .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, height: 14)
                             Text(action.title)
                                 .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
                         }
                         .foregroundStyle(InterviewTheme.Color.primary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        // One fixed height for every chip (owner, 2026-12-14): icons of different heights no
+                        // longer make Fix answer, Make it longer/shorter and Add context different sizes.
+                        .frame(height: InterviewTheme.Metric.chipHeight)
                         .background(InterviewTheme.Color.questionPill, in: Capsule())
                         .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
                     }
@@ -468,12 +470,15 @@ struct AnswerPageView: View {
             HStack(spacing: 6) {
                 Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, height: 14)
                 Text(expanded ? "Make it shorter" : "Make it longer")
                     .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
             }
             .foregroundStyle(InterviewTheme.Color.primary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            // One fixed height for every chip (owner, 2026-12-14): icons of different heights no
+            // longer make Fix answer, Make it longer/shorter and Add context different sizes.
+            .frame(height: InterviewTheme.Metric.chipHeight)
             .background(InterviewTheme.Color.questionPill, in: Capsule())
             .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
         }
@@ -493,12 +498,15 @@ struct AnswerPageView: View {
             HStack(spacing: 6) {
                 Image(systemName: locked ? "lock.fill" : systemImage)
                     .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, height: 14)
                 Text(title)
                     .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
             }
             .foregroundStyle(locked ? InterviewTheme.Color.muted : InterviewTheme.Color.primary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            // One fixed height for every chip (owner, 2026-12-14): icons of different heights no
+            // longer make Fix answer, Make it longer/shorter and Add context different sizes.
+            .frame(height: InterviewTheme.Metric.chipHeight)
             .background(InterviewTheme.Color.questionPill, in: Capsule())
             .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
         }
@@ -553,6 +561,7 @@ struct AnswerPageView: View {
             HStack(spacing: 5) {
                 Image(systemName: "paperclip")
                     .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, height: 14)
                 Text(label)
                     .font(InterviewTheme.Font.ui(12.5, weight: .medium, relativeTo: .footnote))
                 Image(systemName: "chevron.right")
@@ -564,22 +573,6 @@ struct AnswerPageView: View {
         .accessibilityLabel(label + ". Show which excerpts")
     }
 
-    private var resumeFollowingButton: some View {
-        Button(action: onResumeFollowing) {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.down.to.line")
-                    .font(.system(size: 11, weight: .bold))
-                Text("Resume following")
-                    .font(InterviewTheme.Font.ui(13, weight: .semibold, relativeTo: .footnote))
-            }
-            .foregroundStyle(InterviewTheme.Color.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(InterviewTheme.Color.questionPill, in: Capsule())
-            .ultraContrastOutline(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 /// The code card. Solid near-black on light, a bordered transparent panel on dark — the board's own

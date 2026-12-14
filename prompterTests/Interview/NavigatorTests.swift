@@ -239,6 +239,86 @@ struct NavigatorErrorTests {
     }
 }
 
+// MARK: - Ask Next answers in one tap; Fix answer opens ready (2026-12-14)
+
+@MainActor
+struct AskNextOneTapAndPrefetchTests {
+    typealias Support = ManualGenerationTests
+
+    struct AlternativesClient: NavigatorClient {
+        var found: [String]
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair {
+            throw NavigatorError.unavailable
+        }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion {
+            throw NavigatorError.unavailable
+        }
+        func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] { found }
+    }
+
+    private func suggestion(_ questions: [String]) throws -> AskNextSuggestion {
+        let items = questions.map { ["text": $0, "based_on": "which company invested actually in Apple"] }
+        let json = try JSONSerialization.data(withJSONObject: ["tag": "new_topic", "cue": "Moved to Apple investment", "questions": items])
+        return try JSONDecoder().decode(AskNextSuggestion.self, from: json)
+    }
+
+    @Test
+    func aTappedPillAsksForAnAnswerToItsFirstQuestion() throws {
+        let action = try #require(InterviewScreenModel.askNextRequest(from: suggestion(["Which company invested in Apple?", "Who founded Apple?"])))
+        #expect(action.kind == .request && action.id == "ask-next")
+        #expect(action.title == "Which company invested in Apple?")
+        #expect(action.instruction.contains("\"Which company invested in Apple?\""))
+        #expect(try InterviewScreenModel.askNextRequest(from: suggestion([])) == nil)
+        #expect(InterviewScreenModel.askNextRequest(from: nil) == nil)
+    }
+
+    @Test
+    func aProTapWithNoSuggestionSendsNothing() {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: nil)
+        gate.isPro = true
+        var caps = AccessSnapshot.Capabilities(); caps.ask_next = true
+        gate.capabilities = caps
+        model.accessGate = gate
+        model.tapAskNextPill()
+        #expect(feed.discussionRequests.isEmpty && gate.paywalls.isEmpty)
+    }
+
+    @Test
+    func fixAnswerCandidatesArePrefetchedAndServedWithoutAnotherFetch() async throws {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: nil)
+        gate.isPro = true
+        var caps = AccessSnapshot.Capabilities(); caps.fix_answer = true
+        gate.capabilities = caps
+        model.accessGate = gate
+        model.navigatorClientOverride = AlternativesClient(found: ["How to say hi in Italian?"])
+        Support.speak("What's the size of earth?", in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        let question = try #require(model.currentQuestion)
+        #expect(await model.questionAlternatives(for: question) == ["How to say hi in Italian?"])
+        #expect(model.prefetchedAlternatives[question.id] == ["How to say hi in Italian?"], "ready for the sheet")
+        // Served from the prefetch even if the backend now has nothing.
+        model.navigatorClientOverride = AlternativesClient(found: [])
+        #expect(await model.questionAlternatives(for: question) == ["How to say hi in Italian?"])
+    }
+
+    @Test
+    func aFreeUserIsNeverPrefetchedFor() async throws {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: 5)
+        var caps = AccessSnapshot.Capabilities(); caps.fix_answer = true
+        gate.capabilities = caps
+        model.accessGate = gate
+        model.navigatorClientOverride = AlternativesClient(found: ["x?"])
+        Support.speak("What's the size of earth?", in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        #expect(model.prefetchedAlternatives.isEmpty)
+    }
+}
+
 // MARK: - Repair never blocks Generate
 
 struct QuestionRepairClientTests {

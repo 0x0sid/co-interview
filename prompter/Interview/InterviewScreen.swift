@@ -283,6 +283,7 @@ struct InterviewScreen: View {
         .sheet(isPresented: $model.isFixSheetPresented) {
             if let question = model.currentQuestion {
                 FixAnswerSheet(heardQuestion: question.text,
+                               initialAlternatives: model.prefetchedAlternatives[question.id],
                                loadAlternatives: { await model.questionAlternatives(for: question) }) { edit in
                     model.applyEdit(edit, to: question)
                 }
@@ -444,11 +445,8 @@ struct InterviewScreen: View {
                 AskNextView(
                     suggestion: model.askNext,
                     isLocked: model.navigator.isLocked,
-                    isOpen: model.isAskNextPanelOpen,
-                    isPinned: model.isAskNextPinned,
                     isNew: model.askNextIsNew,
                     onTapPill: { model.tapAskNextPill() },
-                    onTogglePin: { model.toggleAskNextPin() },
                     onDismiss: { model.dismissAskNext() }
                 )
             }

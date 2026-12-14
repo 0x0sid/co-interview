@@ -88,6 +88,8 @@ enum InterviewTheme {
     }
 
     enum Metric {
+        /// Every chip under an answer has this height, whatever its icon.
+        static let chipHeight: CGFloat = 36
         /// The answer's base size, before Dynamic Type. It was 21: with points and anchors doing the
         /// structuring, a notch smaller shows the whole shape of an answer above the fold while
         /// staying readable at arm's length.

@@ -16,13 +16,16 @@ import UIKit
 /// "Discussion moved on" and the editable heard question with "Answer this question" were removed.
 struct FixAnswerSheet: View {
     let heardQuestion: String
-    /// Other questions the speaker may have meant. Called once when the sheet opens.
+    /// Candidates already fetched in the background when the answer finished; nil while not ready.
+    var initialAlternatives: [String]? = nil
+    /// Other questions the speaker may have meant. Called when the sheet opens without them.
     let loadAlternatives: () async -> [String]
     /// Nil hides the row (web search is not live).
     var onSearchOnline: (() -> Void)? = nil
     let onFix: (NavigatorEdit) -> Void
 
     @State private var alternatives: [String]?
+    @State private var started = false
     @State private var word = ""
     @State private var note = ""
     @FocusState private var focus: Field?
@@ -60,8 +63,12 @@ struct FixAnswerSheet: View {
                 }
             }
         }
+        .onAppear {
+            if alternatives == nil { alternatives = initialAlternatives }
+        }
         .task {
-            guard alternatives == nil else { return }
+            guard !started, alternatives == nil else { return }
+            started = true
             alternatives = await loadAlternatives()
         }
     }

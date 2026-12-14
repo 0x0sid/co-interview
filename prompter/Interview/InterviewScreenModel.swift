@@ -1020,10 +1020,39 @@ final class InterviewScreenModel {
         isFixSheetPresented = true
     }
 
+    /// "Did they ask…?" candidates already fetched, per page, so the Fix sheet opens with them.
+    private(set) var prefetchedAlternatives: [UUID: [String]] = [:]
+    private var alternativesTasks: [UUID: Task<[String], Never>] = [:]
+
+    /// Starts fetching a finished page's candidates in the background (Pro, Fix live). Replaces any
+    /// earlier fetch for that page: a new answer may follow new speech.
+    func prefetchAlternatives(for question: InterviewQuestion) {
+        guard navigator.showsFix, !navigator.isLocked, navigatorClient != nil else { return }
+        let id = question.id
+        prefetchedAlternatives[id] = nil
+        alternativesTasks[id]?.cancel()
+        let task = Task { [weak self] () -> [String] in
+            guard let self else { return [] }
+            let found = await self.fetchQuestionAlternatives(for: question)
+            if !Task.isCancelled { self.prefetchedAlternatives[id] = found }
+            return found
+        }
+        alternativesTasks[id] = task
+        if prefetchedAlternatives.count > 50 { prefetchedAlternatives.removeAll() }
+    }
+
+    /// What the Fix sheet shows: the prefetched candidates if ready, else the fetch already under
+    /// way, else a fresh fetch.
+    func questionAlternatives(for question: InterviewQuestion) async -> [String] {
+        if let ready = prefetchedAlternatives[question.id] { return ready }
+        if let running = alternativesTasks[question.id] { return await running.value }
+        return await fetchQuestionAlternatives(for: question)
+    }
+
     /// Fix answer's "Did they ask…?" (2026-12-14): up to three other questions the speaker may have
     /// meant, from the last dozen lines said. Empty when the backend has none, is unreachable or the
     /// user is not Pro: the sheet then simply shows no candidates. Uses no Pro action.
-    func questionAlternatives(for question: InterviewQuestion) async -> [String] {
+    private func fetchQuestionAlternatives(for question: InterviewQuestion) async -> [String] {
         guard navigator.showsFix, !navigator.isLocked, let client = navigatorClient else { return [] }
         let said = transcript.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let recent = String(said.suffix(12).joined(separator: "\n").suffix(11_000))
@@ -1110,10 +1139,6 @@ final class InterviewScreenModel {
 
     /// The latest suggestion, shown as one slim pill above the control bar. Nil: nothing to show.
     private(set) var askNext: AskNextSuggestion?
-    /// The panel of up to three questions is open (it opens upward from the pill).
-    var isAskNextPanelOpen = false
-    /// Pinned: a new suggestion does not replace this one until it is unpinned or swiped away.
-    private(set) var isAskNextPinned = false
     /// A new suggestion arrived and has not been opened: a small dot, never a sound or a haptic.
     private(set) var askNextIsNew = false
     private var lastAskNextAt: Date?
@@ -1164,7 +1189,6 @@ final class InterviewScreenModel {
             let suggestion = try await client.askNext(transcript: recent, context: ownContext,
                                                      sessionKind: sessionKindForNavigator, interviewID: interviewID)
             guard suggestion.tag != nil, !suggestion.questions.isEmpty else { return }
-            guard !isAskNextPinned else { return }
             askNext = suggestion
             askNextIsNew = true
         } catch let error as NavigatorError {
@@ -1174,21 +1198,31 @@ final class InterviewScreenModel {
         } catch {}
     }
 
-    /// The pill was tapped: the paywall when locked, else the panel opens (and the dot clears).
-    func tapAskNextPill() {
+    /// The pill was tapped: the paywall when locked; otherwise **a new answer to the suggested
+    /// question, at once** (owner, 2026-12-14 — the "You could ask" panel and its pin are gone). It is
+    /// a Generate like any other — a new tab, the same queue and limits — carrying the question as a
+    /// tapped request, so the question never enters the transcript. The pill goes away.
+    func tapAskNextPill(now: Date = Date()) {
         if navigator.isLocked { accessGate?.requestPaywall(.proFeature); return }
-        guard askNext != nil else { return }
-        isAskNextPanelOpen.toggle()
-        askNextIsNew = false
+        guard let question = Self.askNextRequest(from: askNext) else { return }
+        dismissAskNext()
+        generate(action: question, now: now)
     }
 
-    func toggleAskNextPin() { isAskNextPinned.toggle() }
+    /// The request a tapped Ask Next pill sends: its first suggested question, answered as a new answer.
+    static func askNextRequest(from suggestion: AskNextSuggestion?) -> FollowUpActions.Action? {
+        guard let text = suggestion?.questions.first?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return FollowUpActions.Action(
+            id: "ask-next",
+            title: text,
+            instruction: "Answer this question now, as a new answer: \"\(text)\"",
+            systemImage: "sparkles"
+        )
+    }
 
     /// Swiped away: gone until the next suggestion.
     func dismissAskNext() {
         askNext = nil
-        isAskNextPanelOpen = false
-        isAskNextPinned = false
         askNextIsNew = false
     }
 
@@ -1714,6 +1748,9 @@ final class InterviewScreenModel {
         question.answers[answerIndex] = answer
         questions[index] = question
         streamedText[answerID] = nil
+        // Fix answer opens ready (owner, 2026-12-14): its "Did they ask…?" candidates are fetched now,
+        // in the background, so the sheet never shows a loading state when the answer is finished.
+        prefetchAlternatives(for: question)
 
         generations[requestID] = nil
         requestByQuestion[generation.questionID] = nil
