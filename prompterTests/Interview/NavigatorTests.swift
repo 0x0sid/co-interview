@@ -28,7 +28,7 @@ struct PaywallCapabilityRowTests {
             "Unlimited interviews · up to 100 answers per interview each day",
             "Smarter answers",
             "Hears it right: fixes misheard questions",
-            "Fix answer and Where it's going",
+            "Fix answer",
             "Ask Next",
         ])
     }
@@ -37,7 +37,7 @@ struct PaywallCapabilityRowTests {
     func eachRowFollowsItsOwnFlag() {
         #expect(NeverblankPaywallView.proFeatureLines(caps { $0.smarter_model = true }, perInterview: nil) == ["Smarter answers"])
         #expect(NeverblankPaywallView.proFeatureLines(caps { $0.fix_answer = true }, perInterview: nil) == ["Fix answer"])
-        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.steer = true }, perInterview: nil) == ["Where it's going"])
+        #expect(NeverblankPaywallView.proFeatureLines(caps { $0.steer = true }, perInterview: nil).isEmpty, "Where it's going left the page (2026-12-14)")
         #expect(NeverblankPaywallView.proFeatureLines(caps { $0.web_search = true }, perInterview: nil).isEmpty, "web search has no row")
     }
 

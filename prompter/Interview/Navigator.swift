@@ -14,18 +14,21 @@ import Foundation
 /// the app — chooses the instruction for each; only "Wrong question" carries user-edited text, and
 /// that text is the question itself.
 struct NavigatorEdit: Codable, Equatable, Sendable {
-    enum FixMode: String, Codable, Sendable { case wrongQuestion = "wrong_question", movedOn = "moved_on", wrongDetail = "wrong_detail" }
+    /// `misheardWord` (2026-12-14): the user types the word that was misheard and the question is
+    /// reworked with it. `movedOn` left the sheet that day; the backend still accepts it.
+    enum FixMode: String, Codable, Sendable { case wrongQuestion = "wrong_question", misheardWord = "misheard_word", movedOn = "moved_on", wrongDetail = "wrong_detail" }
     enum Detail: String, Codable, Sendable, CaseIterable { case tooGeneric = "too_generic", wrongFact = "wrong_fact", wrongTone = "wrong_tone" }
     enum Direction: String, Codable, Sendable { case whereGoing = "where_going", shorter }
 
     enum Kind: Codable, Equatable, Sendable {
-        case fix(FixMode, detail: Detail? = nil, question: String? = nil)
+        /// `text`: the misheard word (`misheardWord`) or what is wrong, in the user's words (`wrongDetail`).
+        case fix(FixMode, detail: Detail? = nil, question: String? = nil, text: String? = nil)
         case steer(Direction)
     }
     let kind: Kind
 
-    static func fix(_ mode: FixMode, detail: Detail? = nil, question: String? = nil) -> NavigatorEdit {
-        NavigatorEdit(kind: .fix(mode, detail: detail, question: question))
+    static func fix(_ mode: FixMode, detail: Detail? = nil, question: String? = nil, text: String? = nil) -> NavigatorEdit {
+        NavigatorEdit(kind: .fix(mode, detail: detail, question: question, text: text))
     }
     static func steer(_ direction: Direction) -> NavigatorEdit { NavigatorEdit(kind: .steer(direction)) }
 
@@ -37,8 +40,10 @@ struct NavigatorEdit: Codable, Equatable, Sendable {
         }
     }
     var fixPayload: FixPayload? {
-        guard case let .fix(mode, detail, question) = kind else { return nil }
-        return FixPayload(mode: mode.rawValue, detail: detail?.rawValue, question: question)
+        guard case let .fix(mode, detail, question, text) = kind else { return nil }
+        return FixPayload(mode: mode.rawValue, detail: detail?.rawValue, question: question,
+                          word: mode == .misheardWord ? text : nil,
+                          note: mode == .wrongDetail ? text : nil)
     }
     var steerPayload: SteerPayload? {
         guard case let .steer(direction) = kind else { return nil }
@@ -48,11 +53,13 @@ struct NavigatorEdit: Codable, Equatable, Sendable {
     /// Shown while it writes, and in the request label. Never sent.
     var label: String {
         switch kind {
-        case .fix(.wrongQuestion, _, _): "Fixing: wrong question"
-        case .fix(.movedOn, _, _): "Fixing: catching up"
-        case .fix(.wrongDetail, .tooGeneric?, _): "Fixing: more specific"
-        case .fix(.wrongDetail, .wrongFact?, _): "Fixing: facts from your CV"
-        case .fix(.wrongDetail, _, _): "Fixing: tone"
+        case .fix(.wrongQuestion, _, _, _): "Fixing: wrong question"
+        case .fix(.misheardWord, _, _, _): "Fixing: misheard word"
+        case .fix(.movedOn, _, _, _): "Fixing: catching up"
+        case .fix(.wrongDetail, .tooGeneric?, _, _): "Fixing: more specific"
+        case .fix(.wrongDetail, .wrongFact?, _, _): "Fixing: facts from your CV"
+        case .fix(.wrongDetail, .wrongTone?, _, _): "Fixing: tone"
+        case .fix(.wrongDetail, _, _, _): "Fixing: your correction"
         case .steer(.whereGoing): "Where it's going"
         case .steer(.shorter): "Shorter"
         }
@@ -67,6 +74,10 @@ struct FixPayload: Encodable, Equatable, Sendable {
     let mode: String
     let detail: String?
     let question: String?
+    /// The word that was misheard, as the user typed it (`misheard_word`). Omitted when nil.
+    var word: String? = nil
+    /// What is wrong with the answer, in the user's words (`wrong_detail`). Omitted when nil.
+    var note: String? = nil
 }
 
 struct SteerPayload: Encodable, Equatable, Sendable {
@@ -181,6 +192,17 @@ enum NavigatorError: Error, Equatable, Sendable {
 protocol NavigatorClient: Sendable {
     func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair
     func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion
+    /// Fix answer's "Did they ask…?": up to three other questions the speaker may have meant.
+    func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String]
+}
+
+extension NavigatorClient {
+    func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] { [] }
+}
+
+/// `POST /v1/navigator/alternatives`.
+struct QuestionAlternatives: Decodable, Equatable, Sendable {
+    let questions: [String]
 }
 
 struct BackendNavigatorClient: NavigatorClient {
@@ -199,6 +221,13 @@ struct BackendNavigatorClient: NavigatorClient {
         try await post("v1/navigator/suggest", [
             "transcript": transcript, "context": context, "session_kind": sessionKind, "interview_id": interviewID,
         ], timeout: 10)
+    }
+
+    func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] {
+        let reply: QuestionAlternatives = try await post("v1/navigator/alternatives", [
+            "question": question, "transcript": transcript, "context": context, "interview_id": interviewID,
+        ], timeout: 8)
+        return reply.questions
     }
 
     private func post<T: Decodable>(_ path: String, _ body: [String: String], timeout: TimeInterval) async throws -> T {

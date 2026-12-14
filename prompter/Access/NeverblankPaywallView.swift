@@ -207,12 +207,9 @@ struct NeverblankPaywallView: View {
         }
         if caps.smarter_model { lines.append("Smarter answers") }
         if caps.question_repair { lines.append("Hears it right: fixes misheard questions") }
-        switch (caps.fix_answer, caps.steer) {
-        case (true, true): lines.append("Fix answer and Where it's going")
-        case (true, false): lines.append("Fix answer")
-        case (false, true): lines.append("Where it's going")
-        case (false, false): break
-        }
+        // "Where it's going" left the answer page on 2026-12-14 (owner), so it is no longer advertised
+        // even while the server's steer capability is on.
+        if caps.fix_answer { lines.append("Fix answer") }
         if caps.ask_next { lines.append("Ask Next") }
         return lines
     }

@@ -282,7 +282,8 @@ struct InterviewScreen: View {
         // in place on the page, with Undo.
         .sheet(isPresented: $model.isFixSheetPresented) {
             if let question = model.currentQuestion {
-                FixAnswerSheet(heardQuestion: question.text) { edit in
+                FixAnswerSheet(heardQuestion: question.text,
+                               loadAlternatives: { await model.questionAlternatives(for: question) }) { edit in
                     model.applyEdit(edit, to: question)
                 }
                 .presentationDetents([.medium, .large])

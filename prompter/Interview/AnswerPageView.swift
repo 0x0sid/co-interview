@@ -425,10 +425,7 @@ struct AnswerPageView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(action.title)
                 }
-                // After the existing chips, never in their place: free users keep the same row.
-                if navigator.showsSteer {
-                    proChip(title: "Where it's going", systemImage: "arrow.triangle.turn.up.right.circle", locked: navigator.isLocked, identifier: "steer-where-going") { onSteer(.whereGoing) }
-                }
+                // "Where it's going" was removed on 2026-12-14 (owner: "completely useless").
             }
             .padding(.vertical, 2)
             // The identifier goes on the row's *content*, not on the ScrollView: a scroll container

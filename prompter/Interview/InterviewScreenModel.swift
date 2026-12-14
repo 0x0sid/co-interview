@@ -1020,6 +1020,23 @@ final class InterviewScreenModel {
         isFixSheetPresented = true
     }
 
+    /// Fix answer's "Did they ask…?" (2026-12-14): up to three other questions the speaker may have
+    /// meant, from the last dozen lines said. Empty when the backend has none, is unreachable or the
+    /// user is not Pro: the sheet then simply shows no candidates. Uses no Pro action.
+    func questionAlternatives(for question: InterviewQuestion) async -> [String] {
+        guard navigator.showsFix, !navigator.isLocked, let client = navigatorClient else { return [] }
+        let said = transcript.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let recent = String(said.suffix(12).joined(separator: "\n").suffix(11_000))
+        let ownContext = String([liveFeed?.coordinator.project.instructions ?? "", context.note]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            .joined(separator: "\n\n").prefix(4_000))
+        let interviewID = liveFeed?.coordinator.sessionID.uuidString ?? ""
+        let heard = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = (try? await client.alternatives(question: String(heard.prefix(1_000)), transcript: recent,
+                                                    context: ownContext, interviewID: interviewID)) ?? []
+        return Array(found.filter { $0.caseInsensitiveCompare(heard) != .orderedSame }.prefix(3))
+    }
+
     /// Applies a Fix answer or steer to `question` (the page on screen by default): a new version of
     /// that page's answer, written by the backend's Pro route, selected when it starts, with Undo.
     ///

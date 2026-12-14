@@ -1,60 +1,57 @@
 import SwiftUI
 import UIKit
 
-/// Fix answer (release 1.5, Pro): what was wrong with the answer on screen, in one or two taps.
+/// Fix answer (release 1.5, Pro): what was wrong with the answer on screen.
 ///
-/// Three paths, each replacing the answer in place on the page with Undo for a few seconds:
-/// 1. **Wrong question**: what was heard, editable; the corrected question is answered instead. The only
-///    typing anywhere in this sheet, and it is optional.
-/// 2. **Discussion moved on**: answered again from the last minute or so of conversation only.
-/// 3. **Wrong detail**: too generic / wrong fact about me / wrong tone — rewritten from the CV and notes
-///    only. Nothing is invented: the backend chooses the instruction, and it forbids new facts.
+/// Reworked 2026-12-14 (owner: "too complicated"). Every path replaces the answer in place on the
+/// page, with Undo for a few seconds:
+/// 1. **Did they ask…?** Up to three other questions the speaker may have meant, read from the recent
+///    transcript by the backend. One tap answers that question instead. No typing.
+/// 2. **Misheard word**: the word the transcript got wrong, typed; the question is reworked with it.
+/// 3. **Wrong detail**: what is wrong, in the user's words (a short text area), or one of three quick
+///    reasons. Rewritten from the CV and notes only; the backend quotes the user's text inside its own
+///    instruction and forbids new facts.
+/// 4. **Search online**: only while the backend's web search is live (it is not in 1.5).
+///
+/// "Discussion moved on" and the editable heard question with "Answer this question" were removed.
 struct FixAnswerSheet: View {
     let heardQuestion: String
+    /// Other questions the speaker may have meant. Called once when the sheet opens.
+    let loadAlternatives: () async -> [String]
+    /// Nil hides the row (web search is not live).
+    var onSearchOnline: (() -> Void)? = nil
     let onFix: (NavigatorEdit) -> Void
 
-    @State private var question: String
-    @FocusState private var editingQuestion: Bool
+    @State private var alternatives: [String]?
+    @State private var word = ""
+    @State private var note = ""
+    @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
 
-    init(heardQuestion: String, onFix: @escaping (NavigatorEdit) -> Void) {
-        self.heardQuestion = heardQuestion
-        self.onFix = onFix
-        _question = State(initialValue: heardQuestion)
-    }
+    private enum Field { case word, note }
 
-    private var trimmedQuestion: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
+    static let maxWordLength = 80
+    static let maxNoteLength = 400
+
+    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    section("Wrong question", footnote: "This is what was heard. Correct it if you need to, then answer it.") {
-                        TextField("The question", text: $question, axis: .vertical)
-                            .font(InterviewTheme.Font.ui(16, relativeTo: .body))
-                            .lineLimit(1...4)
-                            .focused($editingQuestion)
-                            .padding(12)
-                            .background(InterviewTheme.Color.questionPill, in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityIdentifier("fix-question-field")
-                        option("Answer this question", systemImage: "text.badge.checkmark", identifier: "fix-wrong-question",
-                               disabled: trimmedQuestion.isEmpty) {
-                            .fix(.wrongQuestion, question: trimmedQuestion)
+                VStack(alignment: .leading, spacing: 24) {
+                    section("Did they ask…?") { candidates }
+                    section("Misheard word") { misheardWord }
+                    section("Wrong detail") { wrongDetail }
+                    if let onSearchOnline {
+                        row("Search online for an up-to-date answer", systemImage: "globe", identifier: "fix-search-online") {
+                            onSearchOnline()
+                            dismiss()
                         }
-                    }
-
-                    section("Discussion moved on", footnote: "Answers what's being discussed now, from the last minute or so.") {
-                        option("Catch up", systemImage: "arrow.forward.circle", identifier: "fix-moved-on") { .fix(.movedOn) }
-                    }
-
-                    section("Wrong detail", footnote: "Rewritten from your CV and notes only. Nothing is made up.") {
-                        option("Too generic", systemImage: "scope", identifier: "fix-too-generic") { .fix(.wrongDetail, detail: .tooGeneric) }
-                        option("Wrong fact about me", systemImage: "person.crop.circle.badge.exclamationmark", identifier: "fix-wrong-fact") { .fix(.wrongDetail, detail: .wrongFact) }
-                        option("Wrong tone", systemImage: "waveform", identifier: "fix-wrong-tone") { .fix(.wrongDetail, detail: .wrongTone) }
                     }
                 }
                 .padding(20)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Fix answer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -63,35 +60,127 @@ struct FixAnswerSheet: View {
                 }
             }
         }
+        .task {
+            guard alternatives == nil else { return }
+            alternatives = await loadAlternatives()
+        }
     }
 
-    private func section<Content: View>(_ title: String, footnote: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(InterviewTheme.Font.ui(15, weight: .semibold, relativeTo: .headline))
-                .foregroundStyle(InterviewTheme.Color.ink)
-                .accessibilityAddTraits(.isHeader)
-            content()
-            Text(footnote)
+    // MARK: Sections
+
+    @ViewBuilder
+    private var candidates: some View {
+        if let alternatives {
+            if alternatives.isEmpty {
+                Text("No other question was heard. Type the misheard word below, or say what is wrong.")
+                    .font(InterviewTheme.Font.ui(13, relativeTo: .footnote))
+                    .foregroundStyle(InterviewTheme.Color.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("fix-no-alternatives")
+            } else {
+                ForEach(Array(alternatives.enumerated()), id: \.offset) { index, candidate in
+                    row(candidate, systemImage: "questionmark.bubble", identifier: "fix-alternative-\(index)") {
+                        send(.fix(.wrongQuestion, question: candidate))
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Looking at what was said…")
+                    .font(InterviewTheme.Font.ui(13, relativeTo: .footnote))
+                    .foregroundStyle(InterviewTheme.Color.muted)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .accessibilityIdentifier("fix-alternatives-loading")
+        }
+    }
+
+    private var misheardWord: some View {
+        HStack(spacing: 8) {
+            TextField("The word they said, e.g. Kubernetes", text: $word)
+                .font(InterviewTheme.Font.ui(15, relativeTo: .body))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.send)
+                .focused($focus, equals: .word)
+                .onSubmit(sendWord)
+                .onChange(of: word) { _, value in if value.count > Self.maxWordLength { word = String(value.prefix(Self.maxWordLength)) } }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+                .accessibilityLabel("Misheard word")
+                .accessibilityIdentifier("fix-misheard-field")
+            sendButton(enabled: !trimmed(word).isEmpty, identifier: "fix-misheard-send", action: sendWord)
+        }
+    }
+
+    private var wrongDetail: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("What's wrong? e.g. I led a team of 6, not 4", text: $note, axis: .vertical)
+                .font(InterviewTheme.Font.ui(15, relativeTo: .body))
+                .lineLimit(3...6)
+                .focused($focus, equals: .note)
+                .onChange(of: note) { _, value in if value.count > Self.maxNoteLength { note = String(value.prefix(Self.maxNoteLength)) } }
+                .padding(12)
+                .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+                .accessibilityLabel("What is wrong with the answer")
+                .accessibilityIdentifier("fix-note-field")
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        quick("Too generic", identifier: "fix-too-generic") { .fix(.wrongDetail, detail: .tooGeneric) }
+                        quick("Wrong fact", identifier: "fix-wrong-fact") { .fix(.wrongDetail, detail: .wrongFact) }
+                        quick("Wrong tone", identifier: "fix-wrong-tone") { .fix(.wrongDetail, detail: .wrongTone) }
+                    }
+                }
+                sendButton(enabled: !trimmed(note).isEmpty, identifier: "fix-note-send") {
+                    send(.fix(.wrongDetail, text: trimmed(note)))
+                }
+            }
+            Text("Rewritten from your CV, notes and what you write here. Nothing is made up.")
                 .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
                 .foregroundStyle(InterviewTheme.Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func option(_ title: String, systemImage: String, identifier: String, disabled: Bool = false,
-                        edit: @escaping () -> NavigatorEdit) -> some View {
-        Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            onFix(edit())
-            dismiss()
-        } label: {
+    // MARK: Pieces
+
+    private func sendWord() {
+        let value = trimmed(word)
+        guard !value.isEmpty else { return }
+        send(.fix(.misheardWord, text: value))
+    }
+
+    private func send(_ edit: NavigatorEdit) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        onFix(edit)
+        dismiss()
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(InterviewTheme.Font.ui(15, weight: .semibold, relativeTo: .headline))
+                .foregroundStyle(InterviewTheme.Color.ink)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+
+    private func row(_ title: String, systemImage: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 22)
                 Text(title)
                     .font(InterviewTheme.Font.ui(15, weight: .medium, relativeTo: .body))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(InterviewTheme.Color.primary)
@@ -102,8 +191,34 @@ struct FixAnswerSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func quick(_ title: String, identifier: String, edit: @escaping () -> NavigatorEdit) -> some View {
+        Button { send(edit()) } label: {
+            Text(title)
+                .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
+                .foregroundStyle(InterviewTheme.Color.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(InterviewTheme.Color.questionPill, in: Capsule())
+                .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func sendButton(enabled: Bool, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(InterviewTheme.Color.onPrimary)
+                .frame(width: 38, height: 38)
+                .background(InterviewTheme.Color.primary.opacity(enabled ? 1 : 0.35), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel("Fix")
         .accessibilityIdentifier(identifier)
     }
 }
