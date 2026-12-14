@@ -139,7 +139,8 @@ struct NavigatorInterviewTests {
         let request = try #require(feed.discussionRequests.first?.discussion)
         #expect(request.navigatorEdit == nil && request.requestedAction == nil)
         let chips = model.followUpActions.map(\.id)
-        #expect(chips.contains("example") && (chips.contains("deeper") || chips.contains("shorter")), "the free chips are still offered")
+        #expect(chips.contains("example") && !chips.contains("deeper") && !chips.contains("shorter"),
+                "the example chip is still offered; longer/shorter is the page's own in-place toggle since 2026-12-14")
         #expect(!chips.contains("fix-answer"), "the Pro chip is not a FollowUpActions action: the free list is unchanged")
     }
 

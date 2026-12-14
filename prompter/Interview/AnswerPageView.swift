@@ -52,6 +52,11 @@ struct AnswerPageView: View {
 
     private var answer: InterviewAnswer? { question.selectedAnswer }
 
+    /// Answers whose details are shown. **Short by default (owner, 2026-12-14):** an answer opens as
+    /// its first paragraph (and any code); "Make it longer" reveals the rest in place, on the same
+    /// tab, and "Make it shorter" hides it again. Nothing is sent and no new version is made.
+    @State private var expandedAnswers: Set<UUID> = []
+
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
@@ -191,12 +196,25 @@ struct AnswerPageView: View {
         let spacing: CGFloat
     }
 
+    /// Whether this answer has anything beyond its short form, and whether that is shown.
+    private func hasDetails(_ answer: InterviewAnswer) -> Bool { Self.detailBlockIndices(answer.blocks).isEmpty == false }
+    private func showsDetails(_ answer: InterviewAnswer) -> Bool { expandedAnswers.contains(answer.id) }
+
+    /// The blocks the short form leaves out: every paragraph or point after the first. Code is always
+    /// shown — it is the answer when there is code.
+    static func detailBlockIndices(_ blocks: [AnswerBlock]) -> Set<Int> {
+        let proses = AnswerStructure.prose(of: blocks)
+        guard proses.count > 1 else { return [] }
+        return Set(proses.dropFirst().map(\.blockIndex))
+    }
+
     private func positionedBlocks(_ answer: InterviewAnswer) -> [PositionedBlock] {
         let proses = AnswerStructure.prose(of: answer.blocks)
+        let hidden = showsDetails(answer) ? [] : Self.detailBlockIndices(answer.blocks)
         let byBlock = Dictionary(uniqueKeysWithValues: proses.enumerated().map { ($1.blockIndex, $0) })
         var result: [PositionedBlock] = []
         var previousWasPoint = false
-        for (offset, block) in answer.blocks.enumerated() {
+        for (offset, block) in answer.blocks.enumerated() where !hidden.contains(offset) {
             let spacing: CGFloat
             switch block {
             case .prose:
@@ -395,7 +413,7 @@ struct AnswerPageView: View {
     /// Only under a finished answer: offering "make it shorter" against half an answer would be
     /// asking about text that does not exist yet. The row scrolls rather than wraps, so a long
     /// label never pushes the answer around.
-    private var hasChips: Bool { !followUpActions.isEmpty || navigator.showsFix || navigator.showsSteer || canUndo }
+    private var hasChips: Bool { !followUpActions.isEmpty || navigator.showsFix || canUndo || answer.map(hasDetails) == true }
 
     private var followUpActionRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -407,6 +425,15 @@ struct AnswerPageView: View {
                 // Fix answer is always first among the chips (release 1.5). Locked for free users.
                 if navigator.showsFix {
                     proChip(title: "Fix answer", systemImage: "wrench.adjustable", locked: navigator.isLocked, identifier: "fix-answer", action: onFixAnswer)
+                }
+                // Longer / shorter: shows or hides the details already written, on this tab.
+                if let answer, hasDetails(answer) {
+                    let expanded = showsDetails(answer)
+                    lengthChip(expanded: expanded) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if expanded { expandedAnswers.remove(answer.id) } else { expandedAnswers.insert(answer.id) }
+                        }
+                    }
                 }
                 ForEach(followUpActions) { action in
                     Button { onFollowUpAction(action) } label: {
@@ -434,6 +461,26 @@ struct AnswerPageView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("follow-up-actions")
         }
+    }
+
+    private func lengthChip(expanded: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(expanded ? "Make it shorter" : "Make it longer")
+                    .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
+            }
+            .foregroundStyle(InterviewTheme.Color.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(InterviewTheme.Color.questionPill, in: Capsule())
+            .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Make it shorter" : "Make it longer")
+        .accessibilityHint(expanded ? "Hides the details" : "Shows the details on this answer")
+        .accessibilityIdentifier(expanded ? "answer-shorter" : "answer-longer")
     }
 
     /// A Pro chip. Locked: a lock icon instead of the feature's icon, and the tap opens the paywall

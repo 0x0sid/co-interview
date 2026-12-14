@@ -69,7 +69,6 @@ enum FollowUpActions {
 
         let prose = AnswerStructure.prose(of: blocks).map(\.text).joined(separator: " ")
         let hasCode = blocks.contains { if case .code = $0 { return true } else { return false } }
-        let wordCount = prose.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
         let french = language.isFrench
 
         var actions: [Action] = []
@@ -100,27 +99,9 @@ enum FollowUpActions {
             ))
         }
 
-        // Depth or brevity, never both: they are opposite requests and offering the pair asks the
-        // speaker to make a decision they have no time to make.
-        if wordCount >= longAnswerWords {
-            actions.append(Action(
-                id: "shorter",
-                title: french ? "Plus court" : "Make it shorter",
-                instruction: french
-                    ? "Redis la même réponse en deux phrases au maximum."
-                    : "Say the same answer again in two sentences at most.",
-                systemImage: "arrow.down.right.and.arrow.up.left"
-            ))
-        } else {
-            actions.append(Action(
-                id: "deeper",
-                title: french ? "Plus en détail" : "Go deeper",
-                instruction: french
-                    ? "Approfondis la réponse précédente : donne le détail technique qui manque."
-                    : "Go deeper on that answer — add the technical detail it left out.",
-                systemImage: "arrow.down.right.and.arrow.up.left.rectangle"
-            ))
-        }
+        // "Make it shorter" / "Go deeper" are no longer requests (owner, 2026-12-14): answers open
+        // short, and the page's own Longer / Shorter chip shows or hides the details already written,
+        // on the same tab (AnswerPageView). Neither sends anything or makes a new version.
 
         return Array(actions.prefix(maximumActions))
     }

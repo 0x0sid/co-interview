@@ -124,19 +124,30 @@ struct AnswerPresentationTests {
         #expect(!actions.contains { $0.id == "example" })
     }
 
-    /// Depth and brevity are opposites, so only one of them is ever offered.
+    /// Shorter and deeper are no longer requests (2026-12-14): the page shows or hides the details in
+    /// place, so neither is ever offered as a chip that sends something.
     @Test
-    func depthAndBrevityAreNeverOfferedTogether() {
-        let shortAnswer = FollowUpActions.actions(
-            question: "q", blocks: [.prose("Short answer.")], language: .english)
-        #expect(shortAnswer.contains { $0.id == "deeper" })
-        #expect(!shortAnswer.contains { $0.id == "shorter" })
-
+    func depthAndBrevityAreNotRequests() {
         let longProse = String(repeating: "word ", count: FollowUpActions.longAnswerWords + 10)
-        let longAnswer = FollowUpActions.actions(
-            question: "q", blocks: [.prose(longProse)], language: .english)
-        #expect(longAnswer.contains { $0.id == "shorter" })
-        #expect(!longAnswer.contains { $0.id == "deeper" })
+        for blocks in [[AnswerBlock.prose("Short answer.")], [.prose(longProse)]] {
+            let actions = FollowUpActions.actions(question: "q", blocks: blocks, language: .english)
+            #expect(!actions.contains { $0.id == "shorter" || $0.id == "deeper" })
+        }
+    }
+
+    /// Short by default: everything after the first paragraph is a detail; code never is.
+    @Test
+    func theShortFormIsTheFirstParagraphAndAnyCode() {
+        let blocks: [AnswerBlock] = [
+            .prose("Earth is about 12,742 km across."),
+            .prose("- Diameter: roughly 12,742 km."),
+            .code("print(1)", language: "swift"),
+            .prose("- Circumference: about 40,075 km."),
+            .prose("Hola is hi in Spanish."),
+        ]
+        #expect(AnswerPageView.detailBlockIndices(blocks) == [1, 3, 4])
+        #expect(AnswerPageView.detailBlockIndices([.prose("Only a lead.")]).isEmpty, "nothing to reveal: no Longer chip")
+        #expect(AnswerPageView.detailBlockIndices([.prose("   "), .prose("Lead after a blank.")]).isEmpty)
     }
 
     /// Never more chips than a person can take in without stopping.

@@ -294,7 +294,9 @@ final class InterviewScreenCaptureTests: XCTestCase {
         //
         // Asserted on a chip, not on the row's container: which chips appear depends on what the
         // answer contains, but every one of them is a button with one of these labels.
-        let titles = ["Explain the code", "Give an example", "Go deeper", "Make it shorter"]
+        // "Go deeper" / "Make it shorter" stopped being requests on 2026-12-14: answers open short and
+        // the page's own Make it longer / Make it shorter chip shows or hides the details in place.
+        let titles = ["Explain the code", "Give an example", "Make it longer", "Make it shorter"]
         let anyChip = app.buttons.matching(
             NSPredicate(format: "label IN %@", titles)
         ).firstMatch
@@ -310,6 +312,19 @@ final class InterviewScreenCaptureTests: XCTestCase {
         save(app, "10-follow-up-actions")
 
         XCTAssertFalse(anyChip.label.isEmpty, "a follow-up chip has no label")
+
+        // Longer / shorter works in place: same page, no new version, and it toggles back.
+        let longer = app.buttons["answer-longer"]
+        if longer.exists {
+            for _ in 0..<8 where !longer.isHittable { app.swipeUp() }
+            longer.tap()
+            XCTAssertTrue(app.buttons["answer-shorter"].waitForExistence(timeout: 3), "Make it longer did not reveal the details")
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'v2 ·'")).firstMatch.exists,
+                           "Make it longer must not create a new version")
+            save(app, "10b-answer-longer")
+            app.buttons["answer-shorter"].tap()
+            XCTAssertTrue(app.buttons["answer-longer"].waitForExistence(timeout: 3), "Make it shorter did not hide the details")
+        }
     }
 
     /// The end of a long answer can be scrolled out from under the floating toolbar.
