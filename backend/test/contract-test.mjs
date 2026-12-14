@@ -328,7 +328,13 @@ try {
     check("varies the shape: short facts stay one or two sentences with no points",
           /short factual question or a definition: one or two sentences, no points/i.test(rules));
     check("varies the shape: behavioural answers are spoken paragraphs, not forced points",
-          /behavioural question[\s\S]{0,160}situation, what I did, the result/i.test(rules));
+          /behavioural question[\s\S]{0,400}situation, what I did, the\s+result/i.test(rules));
+    check("the first paragraph is a complete answer on its own (the app shows only it by default)",
+          /It must be a\s+complete answer on its own/.test(rules) && /never a setup, a teaser/.test(rules) && !/here is how that went/.test(rules));
+    check("the first paragraph answers every part of a multi-part question, and ends at a blank line",
+          /answers every one of them, briefly/.test(rules) && /end it with a blank line/.test(rules));
+    check("behavioural answers open with the whole story (what I did and the result), detail after",
+          /first paragraph is the whole story in one or two sentences — what I did\s+and the result/.test(rules));
     check("varies the shape: code answers are explanation, code, then 1 to 3 points",
           /coding question: a short explanation, the code block, then at most 1 to 3/i.test(rules));
     check("excludes code from the spoken target length", /not counting any code block/i.test(body));

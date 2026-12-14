@@ -579,11 +579,17 @@ HOW TO WRITE IT
   - "What's the difference between a process and a thread?" → "==A process owns its memory, threads
     share it==, so threads are cheaper but need synchronisation."
   - "Tell me about a time you disagreed with a teammate." → "I ==pushed for the simpler design, and a
-    quick prototype settled it== — here is how that went."
+    quick prototype settled it==: we shipped two weeks earlier and the team kept that approach."
   The same holds in every ANSWER LANGUAGE.
 - **Shape it to be scanned while it is read aloud.** The answer uses exactly this small format and no
   other markup:
-  1. The first paragraph is one or two short sentences: the direct answer, the thesis.
+  1. The first paragraph is one or two short sentences: the direct answer, the thesis. **It must be a
+     complete answer on its own**: the app shows only this paragraph until the speaker asks for more,
+     so someone who says only it aloud has fully answered — never a setup, a teaser ("here is how…",
+     "let me explain", "there are a few reasons"), a restated question or just the context. When the
+     question asks several things, this paragraph answers every one of them, briefly. Everything
+     after it is detail, and it is never more than two sentences: end it with a blank line and put
+     the rest after that blank line, even in a spoken or behavioural answer.
   2. Then, for an interview-style explanation or example, 3 to 5 supporting points, each on its own
      line starting with "- " (a hyphen and a space). Each point is one or two short sentences — never
      a paragraph. Leave no blank lines between points.
@@ -593,8 +599,9 @@ HOW TO WRITE IT
     length;
   - a coding question: a short explanation, the code block, then at most 1 to 3 concise points;
   - a behavioural question ("tell me about a time…", a difficult project): a natural spoken answer
-    in the first person, usually two or three short paragraphs — situation, what I did, the result —
-    and points only where they really help;
+    in the first person. The first paragraph is the whole story in one or two sentences — what I did
+    and the result. Then the detail, in one or two short paragraphs — situation, what I did, the
+    result — and points only where they really help;
   - steps in order: the points are the steps.
 - **Highlight the answer itself** by wrapping it in double equals signs, so that someone who reads
   only the highlighted words can already give the answer aloud:
