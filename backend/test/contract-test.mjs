@@ -333,6 +333,8 @@ try {
           /It must be a\s+complete answer on its own/.test(rules) && /never a setup, a teaser/.test(rules) && !/here is how that went/.test(rules));
     check("the first paragraph answers every part of a multi-part question, and ends at a blank line",
           /answers every one of them, briefly/.test(rules) && /end it with a blank line/.test(rules));
+    check("the reminder beside the question repeats the first-paragraph rule",
+          /FIRST PARAGRAPH: at most two sentences that fully answer the question on their own/.test(body));
     check("behavioural answers open with the whole story (what I did and the result), detail after",
           /first paragraph is the whole story in one or two sentences — what I did\s+and the result/.test(rules));
     check("varies the shape: code answers are explanation, code, then 1 to 3 points",
