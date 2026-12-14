@@ -21,6 +21,8 @@ enum InterviewTheme {
         static let ink = dynamic(light: 0x1C201F, dark: 0xECF1EE, ultra: 0xFFFFFF)
         /// Secondary labels, the counter, spoken-word fading.
         static let muted = dynamic(light: 0x7A807D, dark: 0x8E9995, ultra: 0xFFFFFF)
+        /// The live transcript's panel: a step whiter than the screen, not a white card (owner, 2026-12-14).
+        static let transcriptSurface = dynamic(light: 0xFCFBF8, dark: 0x232826, ultra: 0x000000)
         /// Header pieces, context panel, cards.
         static let surface = dynamic(light: 0xFFFFFF, dark: 0x262C2A, ultra: 0x000000)
         /// The floating action pill.

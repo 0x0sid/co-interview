@@ -61,17 +61,27 @@ struct TranscriptStripView: View {
     static let expandedWhileTypingMaxHeight: CGFloat = 40
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: isExpanded ? 5 : 2) {
-                header
-
-                if isExpanded {
-                    expandedFeed
-                } else {
-                    // Exactly three lines, reserved from the start: streaming never resizes it.
-                    CollapsedTranscriptPreview(lines: lines)
+        VStack(alignment: .leading, spacing: 8) {
+            // No title (owner, 2026-12-14): the transcript sits on its own panel, a step whiter than the
+            // screen, and opens only when tapped. The chevron in its corner closes it again.
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if isExpanded {
+                        expandedFeed
+                    } else {
+                        // Exactly three lines, reserved from the start: streaming never resizes it.
+                        CollapsedTranscriptPreview(lines: lines)
+                            .padding(.trailing, 30)
+                            .onTapGesture(perform: toggle)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+
+                header
             }
+            .background(InterviewTheme.Color.transcriptSurface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(InterviewTheme.Color.hairline.opacity(0.6), lineWidth: 1))
 
             if isExpanded {
                 contextPanel
@@ -87,31 +97,18 @@ struct TranscriptStripView: View {
         }
     }
 
-    /// The whole row opens and closes the transcript: a clear chevron in a circle and, while closed, a
-    /// quiet "Tap to expand".
+    /// The chevron in the panel's corner. Collapsed, a tap anywhere on the transcript also opens it.
+    /// "Live transcript" stays as the accessibility label only.
     private var header: some View {
         Button(action: toggle) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Live transcript")
-                        .font(InterviewTheme.Font.ui(15, weight: .semibold, relativeTo: .subheadline))
-                        .foregroundStyle(InterviewTheme.Color.ink)
-                    if !isExpanded {
-                        Text("Tap to expand")
-                            .font(InterviewTheme.Font.ui(11, relativeTo: .caption2))
-                            .foregroundStyle(InterviewTheme.Color.muted)
-                    }
-                }
-                Spacer()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 14, weight: .bold))
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    .foregroundStyle(InterviewTheme.Color.ink)
-                    .frame(width: 30, height: 30)
-                    .background(InterviewTheme.Color.ink.opacity(0.08), in: Circle())
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .bold))
+                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                .foregroundStyle(InterviewTheme.Color.muted)
+                .frame(width: 24, height: 24)
+                .background(InterviewTheme.Color.ink.opacity(0.06), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Live transcript")
@@ -237,47 +234,46 @@ struct TranscriptStripView: View {
     ///
     /// Files are a count and a button here — "2 files" — and the list, their states and the import
     /// actions live in the Files sheet. The note stays inline because it is typed mid-interview.
+    ///
+    /// Compact since 2026-12-14 (owner: "the form is too big"): one row — files, a one-line field,
+    /// add. The field starts at one line and grows with each new line typed (Return), up to five.
     private var contextPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // No heading: a roomy field says what it is for, and is always there with the transcript.
+        HStack(alignment: .bottom, spacing: 8) {
+            Button(action: onOpenFiles) {
+                HStack(spacing: 3) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 14, weight: .semibold))
+                    if let count = filesLabel?.split(separator: " ").first {
+                        Text(count)
+                            .font(InterviewTheme.Font.ui(12, weight: .semibold, relativeTo: .caption1))
+                    }
+                }
+                .foregroundStyle(InterviewTheme.Color.primary)
+                .frame(minWidth: 36, minHeight: 36)
+                .background(InterviewTheme.Color.questionPill, in: Circle())
+                .ultraContrastOutline(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(filesLabel.map { "\($0) attached. Show files" } ?? "Attach files")
+
             TextField("Anything the answers should know", text: $draft, axis: .vertical)
-                .lineLimit(3...6)
+                .lineLimit(1...5)
                 .focused($isEditingNote)
-                // Return is an ordinary new line, as in any multi-line field: Add context adds it, and
-                // a tap anywhere outside puts the keyboard away.
+                // Return is an ordinary new line, as in any multi-line field: the field grows by a line.
+                // Add context adds it, and a tap anywhere outside puts the keyboard away.
                 .font(InterviewTheme.Font.ui(14, relativeTo: .subheadline))
                 .foregroundStyle(InterviewTheme.Color.ink)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(InterviewTheme.Color.background, in: RoundedRectangle(cornerRadius: 11))
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+                .padding(.vertical, 8)
+                .frame(minHeight: 36)
+                .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
                 .accessibilityLabel("Context")
                 .accessibilityIdentifier("context-note-field")
 
-            HStack(spacing: 10) {
-                Button(action: onOpenFiles) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(filesLabel ?? "Files")
-                            .font(InterviewTheme.Font.ui(12.5, weight: .semibold, relativeTo: .caption1))
-                    }
-                    .foregroundStyle(InterviewTheme.Color.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(InterviewTheme.Color.questionPill, in: Capsule())
-                    .ultraContrastOutline(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(filesLabel.map { "\($0) attached. Show files" } ?? "Attach files")
-                Spacer()
-                addContextButton
-            }
+            addContextButton
         }
-        .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
     }
 
     private var canAddDraft: Bool { ContextState.adding(draft, to: context.note) != nil }
@@ -286,13 +282,11 @@ struct TranscriptStripView: View {
     /// blank (or only repeats what was already added), so one tap adds it once.
     private var addContextButton: some View {
         Button(action: addDraft) {
-            Text("Add context")
-                .font(InterviewTheme.Font.ui(13, weight: .semibold, relativeTo: .footnote))
+            Image(systemName: "arrow.up")
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(InterviewTheme.Color.onPrimary)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(InterviewTheme.Color.primary.opacity(canAddDraft ? 1 : 0.35), in: Capsule())
+                .frame(width: 36, height: 36)
+                .background(InterviewTheme.Color.primary.opacity(canAddDraft ? 1 : 0.35), in: Circle())
         }
         .buttonStyle(.plain)
         .fixedSize()
