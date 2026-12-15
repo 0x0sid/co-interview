@@ -337,6 +337,86 @@ struct AskNextOneTapAndPrefetchTests {
     }
 }
 
+// MARK: - Misheard or wrong?, auto-fix and the footer Undo (2026-12-15)
+
+@MainActor
+struct MisheardCorrectionTests {
+    typealias Support = ManualGenerationTests
+
+    struct CorrectionsClient: NavigatorClient {
+        var found: [SpeechCorrection]
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair { throw NavigatorError.unavailable }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion { throw NavigatorError.unavailable }
+        func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] { found }
+    }
+
+    @Test
+    func aCorrectionReplacesWholeWordsOnly() {
+        let pair = [SpeechCorrection(heard: "injury", meant: "engineering")]
+        #expect(SpeechCorrection.apply(pair, to: "Five years of Injury, injury-free? injuryX") == "Five years of engineering, engineering-free? injuryX")
+    }
+
+    @Test
+    func theDeviceReadsCommonPhrasingsAndIgnoresAWrongDetail() {
+        let said = "Years of study to become an injury?"
+        for note in ["engineering, not injury", "They said engineering, not injury.", "engineering instead of injury", "not injury but engineering", "injury → engineering", "injury should be engineering"] {
+            #expect(SpeechCorrection.fromNote(note, heardIn: said) == [SpeechCorrection(heard: "injury", meant: "engineering")], "\(note)")
+        }
+        #expect(SpeechCorrection.fromNote("I led a team of 6, not 4", heardIn: said).isEmpty, "4 was never heard: a wrong detail, not a misheard word")
+    }
+
+    private func proModel() -> (InterviewScreenModel, ManualGenerationTests.RecordingFeed) {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: nil)
+        gate.isPro = true
+        var caps = AccessSnapshot.Capabilities(); caps.fix_answer = true
+        gate.capabilities = caps
+        model.accessGate = gate
+        return (model, feed)
+    }
+
+    @Test
+    func aMisheardWordRewritesEveryQuestionAndEveryNewOne() async throws {
+        typealias M = InterviewScreenModelTests
+        let (model, feed) = M.makeModel()
+        model.navigatorClientOverride = CorrectionsClient(found: [SpeechCorrection(heard: "in jury", meant: "engineering")])
+        let question = M.detectAndGenerate("Where do you see yourself in five years of injury?", answer: "Leading a team.", in: model, feed: feed)
+        await model.learnCorrections(from: "engineering, not injury", question: question)
+        #expect(model.speechCorrections.map(\.heard) == ["injury", "in jury"], "the device's reading, then the backend's other forms")
+        #expect(model.questions[0].text == "Where do you see yourself in five years of engineering?")
+        #expect(model.correctionsNote.contains("«injury» means «engineering»"), "later answers are told")
+        _ = M.detectAndGenerate("How many years of in jury study did that take?", answer: "Five.", in: model, feed: feed)
+        #expect(model.questions.last?.text == "How many years of engineering study did that take?", "a new question is corrected as it arrives")
+    }
+
+    @Test
+    func checkMyDocumentsIsNotReadAsAMisheardWord() throws {
+        let (model, feed) = proModel()
+        model.navigatorClientOverride = CorrectionsClient(found: [SpeechCorrection(heard: "earth", meant: "mars")])
+        Support.speak("What's the size of earth?", in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        model.applyEdit(.fix(.wrongDetail, text: InterviewScreenModel.checkDocumentsNote), now: Date().addingTimeInterval(10))
+        #expect(model.speechCorrections.isEmpty)
+    }
+
+    @Test
+    func theFooterUndoStepsBackOneVersion() throws {
+        typealias M = InterviewScreenModelTests
+        let (model, feed) = M.makeModel()
+        let question = M.detectAndGenerate("First?", answer: "The first attempt.", in: model, feed: feed)
+        model.regenerate()
+        let request = try #require(feed.requests.last)
+        M.completeGeneration(requestID: request.requestID, questionID: question.id, blocks: [.prose("A second attempt.")], in: model)
+        #expect(model.currentQuestion?.selectedAnswer?.version == 2)
+        model.showPreviousVersion(of: question.id)
+        #expect(model.currentQuestion?.selectedAnswer?.version == 1)
+        #expect(model.currentQuestion?.answers.count == 2, "nothing is deleted")
+        model.showPreviousVersion(of: question.id)
+        #expect(model.currentQuestion?.selectedAnswer?.version == 1, "v1 is the first: nothing earlier")
+    }
+}
+
 // MARK: - Repair never blocks Generate
 
 struct QuestionRepairClientTests {

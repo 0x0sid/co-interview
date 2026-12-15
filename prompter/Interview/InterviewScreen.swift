@@ -350,6 +350,8 @@ struct InterviewScreen: View {
                         onSteer: { model.applyEdit(.steer($0), to: question) },
                         canUndo: index == model.currentIndex && model.activeUndo(now: undoClock)?.questionID == question.id,
                         onUndo: { model.undoEdit() },
+                        onShowPreviousVersion: { model.showPreviousVersion(of: question.id) },
+                        extraBottomClearance: model.isAwaitingResume ? 64 : 0,
                         onBeginManualScroll: { model.beginManualScroll(on: question) },
                         onEndManualScroll: { model.endManualScroll(on: question, visibleTokens: $0) },
                         onResumeFollowing: { model.resumeFollowing(on: question) },

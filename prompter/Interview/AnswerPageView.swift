@@ -44,6 +44,11 @@ struct AnswerPageView: View {
     /// Undo after an in-place Fix or steer, while it lasts.
     var canUndo: Bool = false
     var onUndo: () -> Void = {}
+    /// The footer's Undo (2026-12-15): back one version, shown whenever there is one.
+    var onShowPreviousVersion: () -> Void = {}
+    /// Extra room at the bottom while another floating control sits above the toolbar ("Resume
+    /// interview"), so the footer and chips can always be scrolled clear of it.
+    var extraBottomClearance: CGFloat = 0
     let onBeginManualScroll: () -> Void
     let onEndManualScroll: (Range<Int>?) -> Void
     let onResumeFollowing: () -> Void
@@ -126,7 +131,7 @@ struct AnswerPageView: View {
             // The floating toolbar sits over the bottom of the page, so the content gets its full
             // height back as padding: the last line of an answer and the Follow-ups link can always
             // be scrolled clear of the pill rather than hiding under it.
-            .padding(.bottom, InterviewTheme.Metric.pillClearance)
+            .padding(.bottom, InterviewTheme.Metric.pillClearance + extraBottomClearance)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
@@ -213,10 +218,26 @@ struct AnswerPageView: View {
             if answer.version > 1 {
                 Text((answer.tier == nil ? "" : "· ") + "v\(answer.version) · Generated just now")
                     .foregroundStyle(InterviewTheme.Color.muted)
+                Spacer(minLength: 8)
+                Button(action: onShowPreviousVersion) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Undo")
+                    }
+                    .font(InterviewTheme.Font.ui(13, weight: .semibold, relativeTo: .footnote))
+                    .foregroundStyle(InterviewTheme.Color.primary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .background(InterviewTheme.Color.questionPill, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Undo, back to version \(answer.version - 1)")
+                .accessibilityIdentifier("answer-undo")
             }
         }
         .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
-        .accessibilityElement(children: .combine)
     }
 
     private func hasDetails(_ answer: InterviewAnswer) -> Bool { !shortFormHidden(answer).isEmpty }
@@ -231,7 +252,7 @@ struct AnswerPageView: View {
         let lineHeight = fontSize * InterviewTheme.Metric.answerLineHeight
         // The question bar, the version line, the chip row and the spacing between them, plus the
         // room kept clear for the floating controls.
-        let reserved: CGFloat = 72 + 22 + InterviewTheme.Metric.chipHeight + 12 * 4 + InterviewTheme.Metric.pillClearance
+        let reserved: CGFloat = 72 + 22 + InterviewTheme.Metric.chipHeight + 12 * 4 + InterviewTheme.Metric.pillClearance + extraBottomClearance
         let lineBudget = max(0, (pageSize.height - reserved) / lineHeight)
         let charsPerLine = max(12, pageSize.width / (fontSize * 0.5))
         return Self.hiddenBlockIndices(answer.blocks, lineBudget: lineBudget, charsPerLine: charsPerLine)
@@ -476,15 +497,13 @@ struct AnswerPageView: View {
     /// Only under a finished answer: offering "make it shorter" against half an answer would be
     /// asking about text that does not exist yet. The row scrolls rather than wraps, so a long
     /// label never pushes the answer around.
-    private var hasChips: Bool { !followUpActions.isEmpty || navigator.showsFix || canUndo || answer.map(hasDetails) == true }
+    private var hasChips: Bool { !followUpActions.isEmpty || navigator.showsFix || answer.map(hasDetails) == true }
 
     private var followUpActionRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 // Undo, while it lasts, comes before everything: it is the one control that is urgent.
-                if canUndo {
-                    proChip(title: "Undo", systemImage: "arrow.uturn.backward", locked: false, identifier: "undo-edit", action: onUndo)
-                }
+                // Undo moved to the version line, where it is always available (2026-12-15).
                 // Fix answer is always first among the chips (release 1.5). Locked for free users.
                 if navigator.showsFix {
                     proChip(title: "Fix answer", systemImage: "wrench.adjustable", locked: navigator.isLocked, identifier: "fix-answer", action: onFixAnswer)

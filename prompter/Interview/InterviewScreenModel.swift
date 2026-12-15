@@ -1120,6 +1120,66 @@ final class InterviewScreenModel {
         enqueue(requestID, trigger: .generate)
         onPersist?(.now)
         startNextQueuedRequestIfIdle()
+        if case .fix(.wrongDetail, _, _, let note?) = edit.kind, note != Self.checkDocumentsNote {
+            correctionTask = Task { [weak self] in await self?.learnCorrections(from: note, question: question) }
+        }
+    }
+
+    // MARK: Misheard words (2026-12-15)
+
+    /// Fix answer's "Check my documents again": a fixed note, so it works with every backend.
+    static let checkDocumentsNote = "Check my CV, notes and documents again and answer from the specific facts they hold about this question. Use only what is in them."
+
+    /// Words speech recognition got wrong in this session. Every question is rewritten with them, new
+    /// questions are corrected as they arrive, and later answers are told about them.
+    private(set) var speechCorrections: [SpeechCorrection] = []
+    private var correctionTask: Task<Void, Never>?
+
+    /// Reads a "Misheard or wrong?" note for misheard words: the device's own reading at once, then
+    /// the backend's, which also finds the same mishearing in other forms across the session.
+    func learnCorrections(from note: String, question: InterviewQuestion) async {
+        let said = ([question.text] + questions.map(\.text) + transcript.map(\.text)).joined(separator: "\n")
+        learn(SpeechCorrection.fromNote(note, heardIn: said))
+        guard let client = navigatorClient else { return }
+        let recent = String(transcript.map(\.text).suffix(12).joined(separator: "\n").suffix(11_000))
+        let found = (try? await client.corrections(note: String(note.prefix(FixAnswerSheet.maxNoteLength)),
+                                                   question: String(question.text.prefix(1_000)),
+                                                   questions: questions.suffix(30).map { String($0.text.prefix(1_000)) },
+                                                   transcript: recent,
+                                                   interviewID: liveFeed?.coordinator.sessionID.uuidString ?? "")) ?? []
+        learn(found)
+    }
+
+    /// Keeps new pairs and rewrites every question with them.
+    func learn(_ found: [SpeechCorrection]) {
+        let fresh = found.filter { pair in !speechCorrections.contains { $0.heard.caseInsensitiveCompare(pair.heard) == .orderedSame } }
+        guard !fresh.isEmpty else { return }
+        speechCorrections.append(contentsOf: fresh)
+        for index in questions.indices {
+            questions[index].text = SpeechCorrection.apply(speechCorrections, to: questions[index].text)
+        }
+        syncSessionNote()
+        onPersist?(.now)
+    }
+
+    /// What later answers are told, after the user's own note.
+    var correctionsNote: String {
+        guard !speechCorrections.isEmpty else { return "" }
+        let pairs = speechCorrections.map { "«\($0.heard)» means «\($0.meant)»" }.joined(separator: "; ")
+        return "Speech recognition misheard these words earlier in this session; read them as corrected: \(pairs)."
+    }
+
+    /// The footer's Undo, always there from v2 on: back to the answer a Fix or steer replaced while
+    /// that is on offer, otherwise to the previous version. Nothing is deleted.
+    func showPreviousVersion(of questionID: UUID, now: Date = Date()) {
+        if let offer = activeUndo(now: now), offer.questionID == questionID { undoEdit(now: now); return }
+        guard let index = questions.firstIndex(where: { $0.id == questionID }),
+              let selected = questions[index].selectedAnswer,
+              let previous = questions[index].answers.filter({ $0.version < selected.version }).max(by: { $0.version < $1.version })
+        else { return }
+        questions[index].selectedAnswerID = previous.id
+        undoOffer = nil
+        onPersist?(.now)
     }
 
     /// Restores the answer a Fix or steer replaced. Nothing is deleted: the replacement stays in the
@@ -1381,7 +1441,9 @@ final class InterviewScreenModel {
     /// the text read from them on this device, chosen per request by the session's file context.
     /// The pictures themselves are never sent.
     func syncSessionNote() {
-        liveFeed?.coordinator.sessionNote = context.note
+        liveFeed?.coordinator.sessionNote = [context.note, correctionsNote]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
         liveFeed?.coordinator.sessionImages = []
         onPersist?(.soon)
     }
@@ -1615,7 +1677,7 @@ final class InterviewScreenModel {
         modelTitles[requestID] = trimmed
         // Only a new entry takes the model's title; a saved or detected question keeps its own words.
         guard questions[index].text == Self.pendingQuestionLabel else { return }
-        questions[index].text = trimmed
+        questions[index].text = SpeechCorrection.apply(speechCorrections, to: trimmed)
     }
 
     /// Frees the slot and starts whatever is waiting. Called on every terminal outcome, so a failure
@@ -1629,6 +1691,9 @@ final class InterviewScreenModel {
     private func appendQuestion(_ question: InterviewQuestion) {
         // A question keeps one identity: if the feed re-announces it, nothing is duplicated.
         guard !questions.contains(where: { $0.id == question.id }) else { return }
+        var question = question
+        // Auto-fix: a word the user already corrected is corrected in every new question too.
+        if !speechCorrections.isEmpty { question.text = SpeechCorrection.apply(speechCorrections, to: question.text) }
         questions.append(question)
         if questions.count == 1 {
             currentIndex = 0

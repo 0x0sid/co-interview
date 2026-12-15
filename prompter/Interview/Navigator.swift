@@ -196,10 +196,63 @@ protocol NavigatorClient: Sendable {
     func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion
     /// Fix answer's "Did they ask…?": up to three other questions the speaker may have meant.
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String]
+    /// Fix answer's "Misheard or wrong?" note → the misheard word pairs to apply to the whole session.
+    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection]
 }
 
 extension NavigatorClient {
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] { [] }
+    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] { [] }
+}
+
+/// A word speech recognition got wrong in this session, and what was really said (2026-12-15).
+/// Applied to every question and told to every later answer.
+struct SpeechCorrection: Codable, Equatable, Sendable {
+    let heard: String
+    let meant: String
+
+    /// Replaces every whole-word, case-insensitive occurrence of each heard form.
+    static func apply(_ corrections: [SpeechCorrection], to text: String) -> String {
+        var result = text
+        for correction in corrections where !correction.heard.isEmpty {
+            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: correction.heard) + "(?![\\p{L}\\p{N}])"
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result),
+                                                    withTemplate: NSRegularExpression.escapedTemplate(for: correction.meant))
+        }
+        return result
+    }
+
+    /// The device's own reading of a note, used when the backend cannot be asked: "X, not Y",
+    /// "X instead of Y", "not Y but X", "Y → X", "Y should be X". Kept only if Y was really heard.
+    static func fromNote(_ note: String, heardIn said: String) -> [SpeechCorrection] {
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
+        let patterns: [(String, meant: Int, heard: Int)] = [
+            ("^(?:they said |it was |i said |he said |she said )?(.+?),?\\s+not\\s+(.+)$", 1, 2),
+            ("^(.+?)\\s+instead of\\s+(.+)$", 1, 2),
+            ("^not\\s+(.+?),?\\s+but\\s+(.+)$", 2, 1),
+            ("^(.+?)\\s*(?:->|→|=>)\\s*(.+)$", 2, 1),
+            ("^(.+?)\\s+(?:should be|means|meant|is actually|was actually)\\s+(.+)$", 2, 1),
+        ]
+        let strip: (String) -> String = { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'«»“” ")) }
+        for (pattern, meantAt, heardAt) in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let heardRange = Range(match.range(at: heardAt), in: text),
+                  let meantRange = Range(match.range(at: meantAt), in: text) else { continue }
+            let heard = strip(String(text[heardRange])), meant = strip(String(text[meantRange]))
+            guard !heard.isEmpty, !meant.isEmpty, heard.split(separator: " ").count <= 4, meant.split(separator: " ").count <= 4,
+                  heard.lowercased() != meant.lowercased(),
+                  apply([SpeechCorrection(heard: heard, meant: "\u{1}")], to: said).contains("\u{1}") else { return [] }
+            return [SpeechCorrection(heard: heard, meant: meant)]
+        }
+        return []
+    }
+}
+
+/// `POST /v1/navigator/corrections`.
+struct SpeechCorrections: Decodable, Sendable {
+    let corrections: [SpeechCorrection]
 }
 
 /// `POST /v1/navigator/alternatives`.
@@ -232,7 +285,14 @@ struct BackendNavigatorClient: NavigatorClient {
         return reply.questions
     }
 
-    private func post<T: Decodable>(_ path: String, _ body: [String: String], timeout: TimeInterval) async throws -> T {
+    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] {
+        let reply: SpeechCorrections = try await post("v1/navigator/corrections", [
+            "note": note, "question": question, "questions": questions, "transcript": transcript, "interview_id": interviewID,
+        ], timeout: 8)
+        return reply.corrections
+    }
+
+    private func post<T: Decodable>(_ path: String, _ body: [String: Any], timeout: TimeInterval) async throws -> T {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
