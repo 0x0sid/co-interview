@@ -333,6 +333,11 @@ try {
           /It must be a\s+complete answer on its own/.test(rules) && /never a setup, a teaser/.test(rules) && !/here is how that went/.test(rules));
     check("the first paragraph answers every part of a multi-part question, and ends at a blank line",
           /answers every one of them, briefly/.test(rules) && /end it with a blank line/.test(rules));
+    check("world facts must be true; unsure means saying so briefly, never filling the gap",
+          /World facts must be true/.test(rules) && /never fill the gap with a\s+plausible name, date or number/.test(rules));
+    check("the room is the source for its own company, budget, role and plans; it never overrides widely known public facts",
+          /taken as\s+given and never "corrected"/.test(rules) && /widely known public fact/.test(rules));
+    check("the reminder beside the question carries the fact rule", /FACTS: names, companies, dates and figures about the world must be true/.test(body));
     check("the reminder beside the question repeats the first-paragraph rule",
           /FIRST PARAGRAPH: at most two sentences that fully answer the question on their own/.test(body));
     check("behavioural answers open with the whole story (what I did and the result), detail after",
