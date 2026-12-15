@@ -87,6 +87,13 @@ enum AnswerBlock: Equatable, Sendable, Identifiable {
 
 /// One generated answer. A question keeps every version it has had (§4: Regenerate keeps the
 /// previous one), so these are appended, never replaced.
+/// The two answer models, as the user sees them.
+enum AnswerTier: Equatable, Sendable {
+    case advanced, standard
+
+    var label: String { self == .advanced ? "Advanced model" : "Standard model" }
+}
+
 struct InterviewAnswer: Identifiable, Equatable, Sendable {
     let id: UUID
     /// 1-based. Shown as "v2 · Generated just now" once there is more than one.
@@ -110,6 +117,10 @@ struct InterviewAnswer: Identifiable, Equatable, Sendable {
     /// Which file excerpts the request carried, and which the model cited. Nil for a request with no
     /// files.
     var provenance: AnswerProvenance?
+    /// Which model answered, for the small label under the answer (owner, 2026-12-15). Set when the
+    /// answer starts, from Pro and the server's `smarter_model` capability — the same rule the server
+    /// uses to pick the model. Nil in the demo and in restored sessions, which then show no label.
+    var tier: AnswerTier?
     let createdAt: Date
 
     init(

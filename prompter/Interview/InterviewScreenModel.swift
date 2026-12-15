@@ -995,6 +995,12 @@ final class InterviewScreenModel {
 
     /// What this screen may offer: from Pro and the backend's capabilities. Demo and tests without a
     /// gate offer nothing new, so they behave exactly as before.
+    /// Which model a new answer uses: the advanced one for Pro while the server offers it.
+    var answerTier: AnswerTier? {
+        guard let accessGate else { return nil }
+        return accessGate.isPro && accessGate.capabilities.smarter_model ? .advanced : .standard
+    }
+
     var navigator: NavigatorAvailability {
         guard let accessGate else { return .none }
         return NavigatorAvailability(isPro: accessGate.isPro, capabilities: accessGate.capabilities)
@@ -1635,6 +1641,7 @@ final class InterviewScreenModel {
         var question = questions[index]
         let version = (question.answers.map(\.version).max() ?? 0) + 1
         var answer = InterviewAnswer(version: version)
+        answer.tier = answerTier
         // What the request carries from the files is known from the moment it was accepted, so it is
         // on the answer — and saved — before any text arrives, even if generation then fails.
         if let snapshot = pendingSnapshots[requestID] ?? retainedSnapshots[questionID],

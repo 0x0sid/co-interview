@@ -73,10 +73,8 @@ struct AnswerPageView: View {
                         // Waiting on a piece of answer content instead would only hold while the
                         // demo keeps that content.
                         .accessibilityIdentifier(answer.isComplete ? "answer-complete" : "answer-streaming")
-                    if answer.version > 1, answer.isComplete {
-                        Text("v\(answer.version) · Generated just now")
-                            .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
-                            .foregroundStyle(InterviewTheme.Color.muted)
+                    if answer.isComplete, answer.version > 1 || answer.tier != nil {
+                        answerFooter(answer)
                     }
                 } else if isGenerating {
                     generatingState
@@ -199,6 +197,28 @@ struct AnswerPageView: View {
     }
 
     /// Whether this answer has anything beyond its short form, and whether that is shown.
+    /// "✦ Advanced model · v2 · Generated just now": which model answered, then the version.
+    private func answerFooter(_ answer: InterviewAnswer) -> some View {
+        HStack(spacing: 5) {
+            if let tier = answer.tier {
+                if tier == .advanced {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(InterviewTheme.Color.primary)
+                }
+                Text(tier.label)
+                    .foregroundStyle(tier == .advanced ? InterviewTheme.Color.primary : InterviewTheme.Color.muted)
+                    .accessibilityIdentifier(tier == .advanced ? "answer-tier-advanced" : "answer-tier-standard")
+            }
+            if answer.version > 1 {
+                Text((answer.tier == nil ? "" : "· ") + "v\(answer.version) · Generated just now")
+                    .foregroundStyle(InterviewTheme.Color.muted)
+            }
+        }
+        .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
+        .accessibilityElement(children: .combine)
+    }
+
     private func hasDetails(_ answer: InterviewAnswer) -> Bool { !shortFormHidden(answer).isEmpty }
 
     /// What the short form leaves out on this screen (owner, 2026-12-15: "a bit longer, just to fit on

@@ -304,6 +304,25 @@ struct AskNextOneTapAndPrefetchTests {
     }
 
     @Test
+    func eachAnswerIsLabelledWithTheModelThatAnswersIt() throws {
+        let (model, feed) = Support.make()
+        #expect(model.answerTier == nil, "no gate (demo): no label")
+        let gate = FakeGate(allows: true, freeRemaining: 5)
+        model.accessGate = gate
+        #expect(model.answerTier == .standard)
+        gate.isPro = true
+        #expect(model.answerTier == .standard, "Pro without the server's smarter model still gets the standard one")
+        var caps = AccessSnapshot.Capabilities(); caps.smarter_model = true
+        gate.capabilities = caps
+        #expect(model.answerTier == .advanced)
+        Support.speak("What's the size of earth?", in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        #expect(try #require(model.currentQuestion).answers.last?.tier == .advanced)
+        #expect(AnswerTier.advanced.label == "Advanced model" && AnswerTier.standard.label == "Standard model")
+    }
+
+    @Test
     func aFreeUserIsNeverPrefetchedFor() async throws {
         let (model, feed) = Support.make()
         let gate = FakeGate(allows: true, freeRemaining: 5)
