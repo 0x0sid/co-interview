@@ -150,6 +150,19 @@ struct AnswerPresentationTests {
         #expect(AnswerPageView.detailBlockIndices([.prose("   "), .prose("Lead after a blank.")]).isEmpty)
     }
 
+    /// Short form fills the screen (2026-12-15): later points show while they fit, the rest waits.
+    @Test
+    func theShortFormShowsWhatFitsAndHidesTheRest() {
+        let point = "- " + String(repeating: "word ", count: 8)          // ~40 characters: one line at 50
+        let blocks: [AnswerBlock] = [.prose("Earth is about 12,742 km across."), .prose(point), .prose(point), .prose(point), .prose("A closing line.")]
+        // Lead 1 line; each point 1 + 0.6 spacing = 1.6. A budget of 4.5 fits two points.
+        #expect(AnswerPageView.hiddenBlockIndices(blocks, lineBudget: 4.5, charsPerLine: 50) == [3, 4])
+        #expect(AnswerPageView.hiddenBlockIndices(blocks, lineBudget: 100, charsPerLine: 50).isEmpty, "a tall screen shows it all: no Longer chip")
+        #expect(AnswerPageView.hiddenBlockIndices(blocks, lineBudget: 0, charsPerLine: 50) == [1, 2, 3, 4], "the first paragraph always shows")
+        let withCode: [AnswerBlock] = [.prose("Use a guard."), .code("guard a else { return }", language: "swift"), .prose(point)]
+        #expect(!AnswerPageView.hiddenBlockIndices(withCode, lineBudget: 0, charsPerLine: 50).contains(1), "code always shows")
+    }
+
     /// Never more chips than a person can take in without stopping.
     @Test
     func theNumberOfActionsIsBounded() {

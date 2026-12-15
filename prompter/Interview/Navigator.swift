@@ -109,7 +109,9 @@ struct NavigatorAvailability: Equatable, Sendable {
     init(isPro: Bool, capabilities caps: AccessSnapshot.Capabilities) {
         showsFix = caps.fix_answer
         showsSteer = caps.steer
-        showsAskNext = caps.ask_next
+        // Ask Next ("new topic detected") was removed from the live screen on 2026-12-15 (owner:
+        // "useless"): never shown and never requested, whatever the server's capability says.
+        showsAskNext = false
         repairsQuestions = isPro && caps.question_repair
         isLocked = !isPro
     }

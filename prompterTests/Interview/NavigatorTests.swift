@@ -29,7 +29,6 @@ struct PaywallCapabilityRowTests {
             "Smarter answers",
             "Hears it right: fixes misheard questions",
             "Fix answer",
-            "Ask Next",
         ])
     }
 
@@ -129,7 +128,7 @@ struct NavigatorInterviewTests {
         #expect(gate.paywalls.count == 3)
         #expect(feed.discussionRequests.count == 1, "nothing is sent for a locked control")
         #expect(gate.completions == completionsBefore, "no free draft is touched")
-        #expect(model.showsAskNextPill, "the Ask Next pill is shown locked to free users")
+        #expect(!model.showsAskNextPill, "Ask Next was removed from the live screen (2026-12-15)")
     }
 
     @Test

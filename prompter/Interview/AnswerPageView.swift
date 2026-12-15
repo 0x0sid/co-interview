@@ -56,6 +56,8 @@ struct AnswerPageView: View {
     /// its first paragraph (and any code); "Make it longer" reveals the rest in place, on the same
     /// tab, and "Make it shorter" hides it again. Nothing is sent and no new version is made.
     @State private var expandedAnswers: Set<UUID> = []
+    /// The page's visible size, so the short form can fill the screen and still leave the chips in view.
+    @State private var pageSize: CGSize = .zero
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -129,6 +131,7 @@ struct AnswerPageView: View {
             .padding(.bottom, InterviewTheme.Metric.pillClearance)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
         // The scroll view's own phase says when the reader takes over — a vertical scroll only. A
         // drag gesture here also fired on sideways swipes and competed with the pager's horizontal
         // pan, so swiping between answers was unreliable.
@@ -196,7 +199,48 @@ struct AnswerPageView: View {
     }
 
     /// Whether this answer has anything beyond its short form, and whether that is shown.
-    private func hasDetails(_ answer: InterviewAnswer) -> Bool { Self.detailBlockIndices(answer.blocks).isEmpty == false }
+    private func hasDetails(_ answer: InterviewAnswer) -> Bool { !shortFormHidden(answer).isEmpty }
+
+    /// What the short form leaves out on this screen (owner, 2026-12-15: "a bit longer, just to fit on
+    /// the screen with the buttons"): the first paragraph always shows, then later paragraphs and points
+    /// while they fit above the chip row and the floating controls. The first one that does not fit,
+    /// and every one after it, waits behind "Make it longer". Code always shows.
+    private func shortFormHidden(_ answer: InterviewAnswer) -> Set<Int> {
+        guard pageSize.height > 0, pageSize.width > 0 else { return Self.detailBlockIndices(answer.blocks) }
+        let fontSize = answerFontSize
+        let lineHeight = fontSize * InterviewTheme.Metric.answerLineHeight
+        // The question bar, the version line, the chip row and the spacing between them, plus the
+        // room kept clear for the floating controls.
+        let reserved: CGFloat = 72 + 22 + InterviewTheme.Metric.chipHeight + 12 * 4 + InterviewTheme.Metric.pillClearance
+        let lineBudget = max(0, (pageSize.height - reserved) / lineHeight)
+        let charsPerLine = max(12, pageSize.width / (fontSize * 0.5))
+        return Self.hiddenBlockIndices(answer.blocks, lineBudget: lineBudget, charsPerLine: charsPerLine)
+    }
+
+    /// The fitting rule, separate from layout so it can be tested: estimated lines per block, in order;
+    /// the first paragraph is always kept; past the budget, the rest of the prose is hidden.
+    static func hiddenBlockIndices(_ blocks: [AnswerBlock], lineBudget: CGFloat, charsPerLine: CGFloat) -> Set<Int> {
+        let proses = AnswerStructure.prose(of: blocks)
+        guard let first = proses.first else { return [] }
+        let byBlock = Dictionary(uniqueKeysWithValues: proses.map { ($0.blockIndex, $0) })
+        var used: CGFloat = 0
+        var hidden: Set<Int> = []
+        var overflowed = false
+        for (index, block) in blocks.enumerated() {
+            switch block {
+            case .code(let code, _):
+                used += CGFloat(code.split(separator: "\n", omittingEmptySubsequences: false).count) * 0.8 + 2
+            case .prose:
+                guard let prose = byBlock[index] else { continue }
+                let width = prose.role == .bullet ? charsPerLine * 0.9 : charsPerLine
+                let lines = (CGFloat(prose.text.count) / width).rounded(.up) + (index == first.blockIndex ? 0 : 0.6)
+                if index == first.blockIndex { used += lines; continue }
+                if overflowed || used + lines > lineBudget { overflowed = true; hidden.insert(index); continue }
+                used += lines
+            }
+        }
+        return hidden
+    }
     private func showsDetails(_ answer: InterviewAnswer) -> Bool { expandedAnswers.contains(answer.id) }
 
     /// The blocks the short form leaves out: every paragraph or point after the first. Code is always
@@ -209,7 +253,7 @@ struct AnswerPageView: View {
 
     private func positionedBlocks(_ answer: InterviewAnswer) -> [PositionedBlock] {
         let proses = AnswerStructure.prose(of: answer.blocks)
-        let hidden = showsDetails(answer) ? [] : Self.detailBlockIndices(answer.blocks)
+        let hidden = showsDetails(answer) ? [] : shortFormHidden(answer)
         let byBlock = Dictionary(uniqueKeysWithValues: proses.enumerated().map { ($1.blockIndex, $0) })
         var result: [PositionedBlock] = []
         var previousWasPoint = false

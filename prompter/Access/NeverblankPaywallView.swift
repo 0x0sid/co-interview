@@ -210,7 +210,7 @@ struct NeverblankPaywallView: View {
         // "Where it's going" left the answer page on 2026-12-14 (owner), so it is no longer advertised
         // even while the server's steer capability is on.
         if caps.fix_answer { lines.append("Fix answer") }
-        if caps.ask_next { lines.append("Ask Next") }
+        // Ask Next left the app on 2026-12-15, so it is not advertised.
         return lines
     }
 
