@@ -40,7 +40,7 @@ import { REVIEW_SCHEMA, buildReviewMessages, finalizeReview, reviewInput, scorab
 import { capabilitiesFor, resolveTiers, tierSettingsFromEnv } from "./tiers.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, makeWebhookNotifier } from "./limits.mjs";
 import { REPAIR_SCHEMA, REPAIR_VERSION, acceptRepair, buildRepairMessages, matchRepairs, repairInput } from "./repair.mjs";
-import { ALTERNATIVES_SCHEMA, ASK_NEXT_SCHEMA, alternativesInput, applyFix, applySteer, askNextInput, buildAlternativesMessages, buildAskNextMessages, checkAnswerSizes, fakeAskNext, trimAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives } from "./navigator.mjs";
+import { ALTERNATIVES_SCHEMA, ASK_NEXT_SCHEMA, CORRECTIONS_SCHEMA, alternativesInput, buildCorrectionsMessages, correctionsInput, finalizeCorrections, noteCorrections, applyFix, applySteer, askNextInput, buildAlternativesMessages, buildAskNextMessages, checkAnswerSizes, fakeAskNext, trimAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives } from "./navigator.mjs";
 
 /**
  * Loads `backend/.env` into `process.env` if it exists.
@@ -1679,6 +1679,32 @@ async function handleAlternatives(request, response, caller) {
 }
 
 /**
+ * Misheard words from a Fix note (2026-12-15): the pairs the app applies to every question and tells
+ * later answers about. Counted like "Did they ask…?" (burst and daily ceiling, not the per-interview
+ * cap), because it travels with a Fix that is already counted.
+ */
+async function handleCorrections(request, response, caller) {
+  const parsed = await navigatorBody(request, response, correctionsInput);
+  if (!parsed) return;
+  if (!(await navigatorGate(caller, response, { feature: "fix_answer", kind: "alternatives", interviewID: parsed.body.interviewID ?? parsed.body.interview_id }))) return;
+  const { input } = parsed;
+  trackCost(caller, response);
+  const reply = (result, source) => {
+    response.meta.delivered = result.corrections.length > 0;
+    response.meta.outcome = result.corrections.length ? `done_${source}` : "done_empty";
+    send(response, 200, { ...result, source });
+  };
+  const fromNote = noteCorrections(input);
+  if (FAKE) { response.meta.modelCalled = true; return reply(fromNote, "note"); }
+  return runStructured(request, response, {
+    messages: buildCorrectionsMessages(input), schema: CORRECTIONS_SCHEMA, schemaName: "corrections", maxTokens: 300, timeoutMs: 6_000,
+  }, (result) => {
+    const fromModel = result ? finalizeCorrections(result, input) : null;
+    return fromModel?.corrections.length ? reply(fromModel, "model") : reply(fromNote, "note");
+  });
+}
+
+/**
  * Web search — interface only (docs/WEB_SEARCH.md). `web_search` is never true in this build, so
  * this always ends at the feature gate: 404 feature_off. The request shape is validated first so the
  * contract is fixed before any provider exists.
@@ -2162,6 +2188,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/v1/navigator/steer") return await handleSteer(request, response, caller);
     if (url.pathname === "/v1/navigator/suggest") return await handleAskNext(request, response, caller);
     if (url.pathname === "/v1/navigator/alternatives") return await handleAlternatives(request, response, caller);
+    if (url.pathname === "/v1/navigator/corrections") return await handleCorrections(request, response, caller);
     if (url.pathname === "/v1/navigator/search") return await handleSearch(request, response, caller);
     send(response, 404, { error: "not_found" });
   } catch (error) {

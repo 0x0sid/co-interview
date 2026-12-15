@@ -22,7 +22,7 @@ import { acceptsImages, openRouterModel, routeCapability } from "../capabilities
 import { providerRouting } from "../config.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, shortHash, utcDay } from "../limits.mjs";
 import { acceptRepair, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
-import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
+import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, correctionsInput, finalizeCorrections, noteCorrections, detailNoteInstruction, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
 import { AccessControl, AccessStore, accessLimitsFromEnv } from "../access.mjs";
 
 let failures = 0;
@@ -320,6 +320,23 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
   check("alternatives: at most 3", finalizeAlternatives({ questions: ["Italian hi?", "Say hi Italian?", "Hi in Italian?", "Italian say hi?"] }, { question: "", transcript: said, context: "" }).questions.length === 3);
   check("alternatives input: needs a question or transcript (400), oversized (413)",
     status(() => alternativesInput({})) === 400 && status(() => alternativesInput({ question: "q", transcript: "x".repeat(12_001) })) === 413);
+  {
+    // 2026-12-15: misheard words from a Fix note.
+    const heard = { question: "Years of study to become an injury?", questions: ["Why you and why this role", "Where do you see yourself in five years of injury?"], transcript: "In five years of in jury, uh, I see myself strong." };
+    const c1 = noteCorrections({ ...heard, note: "engineering, not injury" });
+    check("corrections: \"engineering, not injury\" → injury ⇒ engineering", c1.corrections.length === 1 && c1.corrections[0].heard === "injury" && c1.corrections[0].meant === "engineering");
+    check("corrections: other phrasings (instead of, not… but, →, should be)",
+      ["engineering instead of injury", "not injury but engineering", "injury → engineering", "injury should be engineering", "They said engineering, not injury."]
+        .every((note) => noteCorrections({ ...heard, note }).corrections[0]?.meant === "engineering"));
+    check("corrections: a wrong detail is not a misheard word (nothing to replace)", noteCorrections({ ...heard, note: "I led a team of 6, not 4" }).corrections.length === 0);
+    const m = finalizeCorrections({ corrections: [{ heard: "in jury", meant: "engineering" }, { heard: "injury", meant: "engineering" }, { heard: "Kubernetes", meant: "engineering" }, { heard: "injury", meant: "medicine" }, { heard: "jur", meant: "engineering" }] }, { ...heard, note: "engineering, not injury" });
+    check("corrections: the model's pairs are kept only when the heard form was said (whole words) and the meant form is the user's",
+      m.corrections.map((c) => c.heard).join("|") === "in jury|injury");
+    check("corrections input: a note is required (400); oversized (413)",
+      status(() => correctionsInput({})) === 400 && status(() => correctionsInput({ note: "x".repeat(401) })) === 413);
+    check("the fix note covers a misheard word in the question as well as a wrong detail",
+      /misheard/.test(detailNoteInstruction("engineering, not injury")) && /question that was really asked/.test(detailNoteInstruction("x")));
+  }
   check("steer: where it's going and shorter use the server's instructions",
     applySteer({ ...page, steer: { direction: "where_going" } }).requestedAction === STEER_DIRECTIONS.where_going
       && applySteer({ ...page, steer: { direction: "shorter" } }).targetWordRange.join() === "15,40");
@@ -500,6 +517,11 @@ try {
   const alternatives = await (await post(...REQUESTS.alternatives.slice(0, 1), auth(pro), REQUESTS.alternatives[1])).json();
   check("alternatives: Pro → 200 with other questions that were said (not counted in the interview allowance)",
     alternatives.questions.join("|") === "How to say hi in Italian?" && alternatives.source === "transcript");
+  const correctionsPro = await makePro();
+  const corrected = await (await post("/v1/navigator/corrections", auth(correctionsPro), { interview_id: "interview-A", note: "engineering, not injury", question: "Years of study to become an injury?", questions: [], transcript: "" })).json();
+  check("corrections: Pro → 200 with the misheard pair", corrected.corrections?.[0]?.heard === "injury" && corrected.corrections[0].meant === "engineering");
+  const freeCorrections = await post("/v1/navigator/corrections", auth(free), { note: "engineering, not injury", question: "injury?" });
+  check("corrections: free → 403", freeCorrections.status === 403);
   check("Pro calls use no free draft", (await accessOf(pro)).free_answers.used === 0);
   const shorterPro = await makePro();
   const shorter = await drain(await post("/v1/copilot/answer", auth(shorterPro), { ...page, interviewID: "S", requestedAction: "Say the same answer again in two sentences at most.", generationKey: "short-1" }));
