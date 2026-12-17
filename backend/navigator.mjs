@@ -294,8 +294,12 @@ export function buildAlternativesMessages({ question, transcript, context }) {
     "A live speech-to-text transcript was turned into the QUESTION below, and the user says it is the wrong question.",
     "List up to 3 other questions the speaker most likely meant, best first, from what was actually said in the TRANSCRIPT:",
     "a question asked earlier or later, two fragments that belong together, or a self-correction (\"I mean, in Italian\").",
-    "Each is one short, complete question in the transcript's language, at most 20 words, worded as the speaker would ask it.",
-    "Only questions the transcript supports; never invent a topic. Do not repeat the QUESTION itself. Fewer than 3 is fine.",
+    "Speech recognition mishears technical words as everyday ones, so correct them from the topic of the conversation:",
+    "in a Java interview \"what's the mother of an abstract class?\" means \"What are the methods of an abstract class?\".",
+    "Each candidate must make sense as a question in this conversation, written with the words that were really meant —",
+    "never copy a line that makes no sense as it was transcribed. One short, complete question each, in the transcript's language, at most 20 words.",
+    "Only questions the transcript supports; never invent a topic. Do not repeat the QUESTION itself.",
+    "Each candidate is a different question, never two wordings of the same one. Fewer than 3 is fine.",
   ].join("\n");
   const user = `QUESTION (as heard): ${question || "(none)"}\n\nTRANSCRIPT (recent, oldest first):\n${transcript}\n\nCONTEXT (the user's notes, for spellings only):\n${context.slice(0, 4000) || "(none)"}`;
   return [{ role: "system", content: system }, { role: "user", content: user }];
@@ -316,12 +320,38 @@ export function finalizeAlternatives(result, { question, transcript, context }) 
     const key = normalize(text);
     if (!key || key === heard || seen.has(key)) continue;
     const words = contentWords(text);
-    if (words.length && words.filter((w) => known.has(w)).length / words.length < 0.6) continue;   // off the transcript
+    // Off the transcript: most words must have been said (or be in the notes). One corrected
+    // word is allowed (2026-12-16: "mother" → "method" adds a word nobody was heard saying).
+    const unknown = words.filter((w) => !known.has(w)).length;
+    if (words.length && unknown > 1 && (words.length - unknown) / words.length < 0.6) continue;
     seen.add(key);
     questions.push(text);
-    if (questions.length === MAX_ALTERNATIVES) break;
   }
-  return { version: NAVIGATOR_VERSION, questions };
+  return { version: NAVIGATOR_VERSION, questions: distinctQuestions(questions).slice(0, MAX_ALTERNATIVES) };
+}
+
+// "methods" and "method", "what's" and "what is": one question in different words (2026-12-16).
+const stem = (w) => w.replace(/'s$/, "").replace(/(ies)$/, "y").replace(/s$/, "");
+const keyWords = (text) => new Set(contentWords(text).map(stem));
+const sameWords = (a, b) => a.size === b.size && [...a].every((w) => b.has(w));
+// One content word swapped for another ("mother" for "method"), the rest the same.
+const oneWordApart = (a, b) => {
+  const x = keyWords(a), y = keyWords(b);
+  return x.size === y.size && [...x].filter((w) => !y.has(w)).length === 1;
+};
+
+/**
+ * Drops a second wording of a question already listed, and a question one word apart from one
+ * listed before it ("mother" / "most" / "method"): the model lists its best reading first, so the
+ * later twin is the misheard line copied as transcribed.
+ */
+function distinctQuestions(questions) {
+  const kept = [];
+  for (const q of questions) {
+    if (kept.some((k) => sameWords(keyWords(k), keyWords(q)) || oneWordApart(k, q))) continue;
+    kept.push(q);
+  }
+  return kept;
 }
 
 /** Development fake (and the model-free fallback): the newest question-like lines that were said. */

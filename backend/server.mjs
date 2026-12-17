@@ -737,6 +737,12 @@ INTERPRETING SPEECH-TO-TEXT MISTAKES
   say it in one short clause and answer: "Assuming you mean X 1 versus X 2 and later: …". Never answer
   with a paragraph about what "the question seems to be asking", never list the garbled names as if
   they were real, and never tell the speaker a name "is not a recognised framework".
+- **A question that makes no sense in this conversation was misheard** (owner, 2026-12-16). Read it as
+  the sensible question it sounds like, from the topic of the conversation, and answer that: in a Java
+  interview "what's the mother of an abstract class?" is "what are the **methods** of an abstract
+  class?" ("mother" is how "method" sounds), and "the most of abstract class" is "the methods of an
+  abstract class". Never explain the misheard words as if they were meant ("the mother of a class is
+  its parent"). Name the reading in one short clause only when it is not obvious.
 - Correcting a mis-transcription never licenses changing a supplied fact. The rules above still hold.
 
 
@@ -782,6 +788,11 @@ interviewee should answer.
 Return one of:
 - "none": not a question or request. Small talk, backchannel, the interviewee speaking, or an
   unfinished thought that asks nothing.
+- Speech recognition mishears technical words as everyday ones. A line that reads as small talk or
+  makes no sense, but sounds like a question on the conversation's topic, is that question: in a Java
+  interview "So what's your mother name?" is "What's a method name?" and "what's the mother of an
+  abstract class?" is "What are the methods of an abstract class?". Judge it by the topic, and write
+  question_text with the words that were really meant.
 - "incomplete": a question or request has started but is not finished being asked.
 - "new_question": a complete question OR request for an answer. Requests often have no question
   mark: "Tell me about...", "Explain...", "Walk me through...", "Describe...".
@@ -1019,7 +1030,7 @@ function buildAnswerMessages(body, words) {
       : []),
     // Just before the language line, where a small model follows it: the two rules it otherwise
     // drops — the answer comes first, and its core is highlighted (HOW TO WRITE IT has the details).
-    `ANSWER, DON'T ASK: if a term looks misheard (RWS → AWS, Al Jaya → Algeria), answer the likely term without remarking on it; never invent a place, person or thing to fit an unfamiliar word, and never repeat the misheard form as if it were real; never reply "I'm not sure I understand" or ask to rephrase when a sensible reading exists.\n\nFIRST SENTENCE: start with the answer itself. Do not restate the question or open with its framing ("X offers several benefits…", "The difference between X and Y is…", "X introduced several features…"). Wrap the core of the answer in ==…== — 2 to 10 words, never the whole sentence — in every kind of answer; in a personal story, what I did or its result. Each point may highlight its one key term.\n\nFACTS: names, companies, dates and figures about the world must be true; if unsure, say in a few words what you don't know instead of filling the gap. What the room says about its own company, budget, role or plans is the source for those and is never corrected.\n\nFIRST PARAGRAPH: at most two sentences that fully answer the question on their own — every part of it when it asks several things — then a blank line, then the detail. Only this paragraph is shown until the speaker asks for more.`,
+    `ANSWER, DON'T ASK: if a term looks misheard (RWS → AWS, Al Jaya → Algeria), answer the likely term without remarking on it; never invent a place, person or thing to fit an unfamiliar word, and never repeat the misheard form as if it were real; never reply "I'm not sure I understand" or ask to rephrase when a sensible reading exists.\n\nFIRST SENTENCE: start with the answer itself. Do not restate the question or open with its framing ("X offers several benefits…", "The difference between X and Y is…", "X introduced several features…"). Wrap the core of the answer in ==…== — 2 to 10 words, never the whole sentence — in every kind of answer; in a personal story, what I did or its result. Each point may highlight its one key term.\n\nMISHEARD: if the question makes no sense in this conversation as heard, answer the sensible question it sounds like on the conversation's topic ("mother" in a Java interview is "method").\n\nFACTS: names, companies, dates and figures about the world must be true; if unsure, say in a few words what you don't know instead of filling the gap. What the room says about its own company, budget, role or plans is the source for those and is never corrected.\n\nFIRST PARAGRAPH: at most two sentences that fully answer the question on their own — every part of it when it asks several things — then a blank line, then the detail. Only this paragraph is shown until the speaker asks for more.`,
     // Last, so it is the final thing read: the selected language, not the speech's, decides.
     `Respond entirely in ${answerLanguage.name}, and write the TITLE in ${answerLanguage.name}.`,
   ].join("\n\n");

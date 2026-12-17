@@ -317,7 +317,13 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
     { question: "Earth's size and Spanish greeting", transcript: said, context: "" });
   check("alternatives from the model: off-transcript, repeated and the heard question are dropped",
     filtered.questions[0] === "How do you say hi in Italian?" && !filtered.questions.includes("What is the capital of Peru?") && filtered.questions.filter((q) => /Italian/.test(q)).length === 1 && !filtered.questions.includes("Earth's size and Spanish greeting"));
-  check("alternatives: at most 3", finalizeAlternatives({ questions: ["Italian hi?", "Say hi Italian?", "Hi in Italian?", "Italian say hi?"] }, { question: "", transcript: said, context: "" }).questions.length === 3);
+  check("alternatives: one corrected word is allowed (\"mother\" heard, \"method\" meant), a new topic is not",
+    finalizeAlternatives({ questions: ["What are the methods of an abstract class?", "What is the capital of Peru?"] },
+      { question: "Abstract class parent", transcript: "So what's the mother of an abstract class?", context: "" }).questions.join("|") === "What are the methods of an abstract class?");
+  check("alternatives: one question in two wordings is listed once; a twin one word apart (the misheard line) is dropped after the first",
+    finalizeAlternatives({ questions: ["What are the methods of an abstract class?", "What is the method of an abstract class?", "What's the method of an abstract class?", "What's the mother of an abstract class?"] },
+      { question: "Abstract class parent", transcript: "So what's the most of abstract class?\nWhat's the mother of an abstract class?", context: "" }).questions.join("|") === "What are the methods of an abstract class?");
+  check("alternatives: at most 3", finalizeAlternatives({ questions: ["How do you say hi in Italian?", "What's the size of earth?", "Hi in Italian, formally?", "Earth size in miles?"] }, { question: "", transcript: said + "\nformally miles", context: "" }).questions.length === 3);
   check("alternatives input: needs a question or transcript (400), oversized (413)",
     status(() => alternativesInput({})) === 400 && status(() => alternativesInput({ question: "q", transcript: "x".repeat(12_001) })) === 413);
   {
