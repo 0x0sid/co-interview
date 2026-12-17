@@ -460,6 +460,118 @@ struct MisheardCorrectionTests {
         #expect(model.speechCorrections.isEmpty)
     }
 
+    // MARK: Round 3 (2026-12-17): "…the difference in JavaScript? for making uh, a while?"
+
+    nonisolated static let jsLines = ["Uh, could you tell me uh, the difference in JavaScript?", "for making uh, a while?"]
+    nonisolated static let jsHeard = "Uh, could you tell me uh, the difference in JavaScript? for making uh, a while?"
+
+    @Test
+    func aQuestionSplitInTwoIsReadWhole() throws {
+        let found = try #require(QuestionLocator.latestQuestion(in: ["We use React at work."] + Self.jsLines))
+        #expect(found.text == Self.jsHeard, "\"for\" is no longer lost with the first half")
+        #expect(found.start == 1 && found.index == 2)
+        let alone = try #require(QuestionLocator.latestQuestion(in: ["Thanks for joining.", "So how did you build the agent harness?", "I mean at Lumen Pay"]))
+        #expect(alone.text == "So how did you build the agent harness?" && alone.start == 1, "a whole question is not joined")
+        #expect(QuestionLocator.latestQuestion(in: [Self.heard])?.text == Self.heard)
+    }
+
+    @Test
+    func fillersAndSmallWordsAreNeverMarked() {
+        let tokens = InterviewScreenModel.words(of: Self.jsHeard)
+        let byConfidence = FixAnswerSheet.markedRanges(tokens: tokens, misheard: [], lowConfidence: ["uh", "a", "making"])
+        #expect(byConfidence.map { tokens[$0].joined(separator: " ") } == ["making"], "not \"uh,\" nor \"a\"")
+        let ranked = FixAnswerSheet.markedRanges(
+            tokens: tokens,
+            misheard: [MisheardWord(heard: "uh,", maybe: ["a"]), MisheardWord(heard: "while", maybe: ["while loop"]), MisheardWord(heard: "making", maybe: ["for loop"])],
+            lowConfidence: ["making", "javascript"])
+        #expect(ranked.map { tokens[$0].joined(separator: " ") } == ["while?", "making", "JavaScript?"],
+                "the backend's ranking first, then the recogniser's, fillers never, at most three")
+        #expect(!RecognitionConfidence.isContentWord("uh,") && !RecognitionConfidence.isContentWord("a") && RecognitionConfidence.isContentWord("making"))
+        let price = InterviewScreenModel.words(of: Self.heard)
+        #expect(FixAnswerSheet.markedRanges(tokens: price, misheard: [], lowConfidence: ["uh", "um", "price"]).map { price[$0].joined() } == ["price"])
+    }
+
+    @Test
+    func proposalsFillTheFieldForTheTappedWordOrTheBestGuesses() throws {
+        let tokens = InterviewScreenModel.words(of: Self.jsHeard)
+        let misheard = [MisheardWord(heard: "making", maybe: ["for loop", "map"]), MisheardWord(heard: "uh,", maybe: ["a"])]
+        let making = try #require(tokens.firstIndex(of: "making"))
+        let none = FixAnswerSheet.proposals(tokens: tokens, misheard: misheard, selection: nil)
+        #expect(none == [FixAnswerSheet.Proposal(label: "making → for loop", fill: "for loop", words: making..<making + 1)],
+                "nothing tapped: one chip per likely word, never a filler")
+        let tapped = FixAnswerSheet.proposals(tokens: tokens, misheard: misheard, selection: making..<making + 1)
+        #expect(tapped.map(\.fill) == ["for loop", "map"] && tapped.allSatisfy { $0.words == making..<making + 1 })
+        let price = InterviewScreenModel.words(of: Self.heard)
+        let p = try #require(price.firstIndex(of: "price"))
+        #expect(FixAnswerSheet.proposals(tokens: price, misheard: [MisheardWord(heard: "price system", maybe: ["file system"])], selection: p..<p + 1).map(\.fill) == ["file system"],
+                "a tapped word inside a longer misheard phrase still gets its proposals")
+    }
+
+    @Test
+    func anEssentiallyUnchangedFixAddsNoVersion() throws {
+        let (model, feed, _, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        let original = try #require(page.selectedAnswer)
+        let versions = page.answers.count
+        model.applyEdit(.fix(.wrongDetail, text: "Java scripts not JavaScript"), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        model.handle(.answerCompleted(requestID: sent.requestID, blocks: original.blocks, highlight: nil))
+        let after = try #require(model.currentQuestion)
+        #expect(after.answers.count == versions, "no v4 with the same answer")
+        #expect(after.selectedAnswer?.id == original.id && after.text == page.text)
+        #expect(model.navigatorNotice == InterviewScreenModel.noChangeNotice)
+    }
+
+    @Test
+    func aChangedFixIsKept() throws {
+        let (model, feed, _, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        let versions = page.answers.count
+        model.applyEdit(.fix(.wrongDetail, text: "Java scripts not JavaScript"), now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        model.handle(.answerCompleted(requestID: sent.requestID, blocks: [.prose("Java scripts are run by the JVM; JavaScript runs in the browser.")], highlight: nil))
+        #expect(model.currentQuestion?.answers.count == versions + 1)
+        #expect(model.navigatorNotice != InterviewScreenModel.noChangeNotice)
+    }
+
+    @Test
+    func sameAnswerDetection() {
+        let a: [AnswerBlock] = [.prose("A while loop checks its condition before each iteration, so the body may never run if the condition starts false."),
+                                .prose("The condition is evaluated first, then the body executes only when it's true.")]
+        var b = a; b[0] = .prose("A while loop checks its condition before each iteration, so the body might never run if the condition starts false.")
+        #expect(InterviewScreenModel.essentiallySame(a, a) && InterviewScreenModel.essentiallySame(a, b))
+        #expect(!InterviewScreenModel.essentiallySame(a, [.prose("A for loop runs a set number of times; a while loop runs until its condition is false.")]))
+    }
+
+    /// A lookup that waits until cancelled.
+    final class SlowClient: NavigatorClient, @unchecked Sendable {
+        var started = 0
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair { throw NavigatorError.unavailable }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion { throw NavigatorError.unavailable }
+        func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] {
+            started += 1
+            try await Task.sleep(for: .seconds(30))
+            return ["Never shown?"]
+        }
+    }
+
+    @Test
+    func newSpeechCancelsALookupStillUnderWay() async throws {
+        let (model, _, _, gate) = proPage(); _ = gate
+        let slow = SlowClient()
+        model.navigatorClientOverride = slow
+        let page = try #require(model.currentQuestion)
+        model.prefetchAlternatives(for: page)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(slow.started >= 1, "the lookup is under way (the finished answer may have started one too)")
+        model.cancelPrefetchOnNewSpeech(TranscriptDelta(text: "And what about streams?", tokens: [], kind: .final, timestamp: 1))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.prefetchedAlternatives[page.id] == nil, "nothing stale is cached")
+        model.cancelPrefetchOnNewSpeech(TranscriptDelta(text: "and wh", tokens: [], kind: .volatile, timestamp: 2))
+    }
+
     @Test
     func lowConfidenceWordsComeFromTheRecognisersOwnScores() {
         let runs: [(text: String, confidence: Double?)] = [("where is the", 0.92), ("price", 0.31), ("system saved", 0.8), ("um", nil)]
@@ -556,6 +668,16 @@ struct QuestionRepairClientTests {
         let quiet = SuspectClient(result: QuestionRepair(heard: heard, question: fixed, changed: true, unsure: false))
         let untouched = await CopilotSessionCoordinator.repaired(request([heard], instructions: ""), client: quiet, sessionKind: "interview", lowConfidence: [])
         #expect(quiet.sentSuspects.isEmpty && untouched.newInput == [heard], "no suspect and no CV: nothing is sent")
+    }
+
+    @Test
+    func aRepairedSplitQuestionReplacesBothHalves() async {
+        let lines = MisheardCorrectionTests.jsLines
+        let fixed = "Could you tell me the difference between a for loop and a while loop in JavaScript?"
+        let client = SuspectClient(result: QuestionRepair(heard: MisheardCorrectionTests.jsHeard, question: fixed, changed: true, unsure: false))
+        let out = await CopilotSessionCoordinator.repaired(request(lines, instructions: ""), client: client, sessionKind: "interview", lowConfidence: ["making"])
+        #expect(client.sentSuspects == [["making"]], "the whole question is sent, its suspect with it")
+        #expect(out.newInput == [fixed], "both halves become the one repaired question")
     }
 
     @Test

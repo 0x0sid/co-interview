@@ -258,8 +258,14 @@ final class CopilotSessionCoordinator {
         guard let result, result.changed, !result.unsure,
               !result.question.isEmpty, result.question != located.text else { return request }
         var out = request
-        out.newInput[located.index] = result.question
-        if let index = out.recentConversation.lastIndex(of: located.text) { out.recentConversation[index] = result.question }
+        // The question may span lines the recogniser split (2026-12-17): they become the one repaired line.
+        let spoken = Array(request.newInput[located.start...located.index])
+        out.newInput.replaceSubrange(located.start...located.index, with: [result.question])
+        if let last = spoken.last.flatMap({ out.recentConversation.lastIndex(of: $0) }),
+           last >= spoken.count - 1,
+           Array(out.recentConversation[(last - spoken.count + 1)...last]) == spoken {
+            out.recentConversation.replaceSubrange((last - spoken.count + 1)...last, with: [result.question])
+        }
         out.question = out.question.replacingOccurrences(of: located.text, with: result.question)
         return out
     }

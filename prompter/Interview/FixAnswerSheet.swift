@@ -25,6 +25,11 @@ import UIKit
 /// the recogniser was unsure of, or that the backend thinks do not fit, are marked. Tap a word (tap a
 /// neighbour to take two or three), pick one of up to three suggestions or type it, and only those
 /// words change. **Something else wrong?** is the written note. Each choice sends one request.
+///
+/// 2026-12-17, round 3 (owner), then frozen for 1.5: **one text area.** Tap words of the heard question
+/// and what you type replaces only them; with nothing tapped, what you type is a note on what is wrong.
+/// Proposals from the conversation sit above the field as chips: one tap fills it. Only content words are
+/// marked (never "uh" or "a"), the least plausible in the conversation's topic first, at most three.
 struct FixAnswerSheet: View {
     let heardQuestion: String
     /// Lowercased words the recogniser was unsure of.
@@ -43,27 +48,25 @@ struct FixAnswerSheet: View {
 
     @State private var alternatives: [String]?
     @State private var started = false
-    @State private var note = ""
+    @State private var text = ""
     @State private var misheardWords: [MisheardWord] = []
     @State private var selection: Range<Int>?
-    @State private var replacement = ""
-    @FocusState private var focus: Field?
+    @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
-
-    private enum Field { case note, replacement }
 
     static let maxWordLength = 80
     static let maxNoteLength = 400
+    /// At most this many words are marked as likely misheard.
+    static let maxMarked = 3
 
-    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func trimmed(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     section("Did they ask…?") { candidates }
-                    section("Misheard word?") { misheardWord }
-                    section("Something else wrong?") { correction }
+                    section("What was wrong?") { fixArea }
                     row("Check my documents again", systemImage: "doc.text.magnifyingglass", identifier: "fix-check-documents") {
                         send(.fix(.wrongDetail, text: InterviewScreenModel.checkDocumentsNote))
                     }
@@ -81,17 +84,17 @@ struct FixAnswerSheet: View {
         }
         .onAppear {
             if alternatives == nil { alternatives = initialAlternatives }
-            if let initialMisheard { useMisheard(initialMisheard) }
+            if let initialMisheard { misheardWords = initialMisheard }
         }
         .task {
             guard !started, alternatives == nil else { return }
             started = true
             alternatives = await loadAlternatives()
-            useMisheard(misheard())
+            misheardWords = misheard()
         }
     }
 
-    // MARK: Sections
+    // MARK: Did they ask…?
 
     @ViewBuilder
     private var candidates: some View {
@@ -121,72 +124,69 @@ struct FixAnswerSheet: View {
         }
     }
 
-    private var correction: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("e.g. I led 6 people, not 4", text: $note, axis: .vertical)
-                    .font(InterviewTheme.Font.ui(15, relativeTo: .body))
-                    .lineLimit(2...6)
-                    .focused($focus, equals: .note)
-                    .onChange(of: note) { _, value in if value.count > Self.maxNoteLength { note = String(value.prefix(Self.maxNoteLength)) } }
-                    .padding(12)
-                    .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
-                    .accessibilityLabel("What is wrong with the answer")
-                    .accessibilityIdentifier("fix-note-field")
-                sendButton(enabled: !trimmed(note).isEmpty, identifier: "fix-note-send") {
-                    send(.fix(.wrongDetail, text: trimmed(note)))
-                }
-            }
-            Text("Rewritten from your CV, notes and what you write here. Nothing is made up.")
-                .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
-                .foregroundStyle(InterviewTheme.Color.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // MARK: Misheard word
+    // MARK: What was wrong? (one text area)
 
     private var tokens: [String] { InterviewScreenModel.words(of: heardQuestion) }
 
-    private static func plain(_ word: String) -> String {
-        word.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+    /// Where `phrase` sits in the heard question's words, if it does.
+    private func range(of phrase: String) -> Range<Int>? {
+        Self.range(of: phrase, in: tokens)
     }
 
-    /// Token ranges of the backend's misheard words, found in the heard question.
-    private func range(of phrase: String) -> Range<Int>? {
-        let words = phrase.split(separator: " ").map { Self.plain(String($0)) }
+    static func range(of phrase: String, in tokens: [String]) -> Range<Int>? {
+        let words = phrase.split(separator: " ").map { plain(String($0)) }
         guard !words.isEmpty, words.count <= tokens.count else { return nil }
-        let plainTokens = tokens.map(Self.plain)
+        let plainTokens = tokens.map(plain)
         for start in 0...(plainTokens.count - words.count) where Array(plainTokens[start..<start + words.count]) == words {
             return start..<start + words.count
         }
         return nil
     }
 
-    private var suspectIndices: Set<Int> {
-        var out = Set<Int>()
-        for (index, token) in tokens.enumerated() where lowConfidenceWords.contains(Self.plain(token)) { out.insert(index) }
-        for word in misheardWords { if let r = range(of: word.heard) { out.formUnion(r) } }
+    static func plain(_ word: String) -> String {
+        word.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+    }
+
+    /// The marked words, most likely misheard first: the backend's (ranked by how implausible they are
+    /// in the conversation's topic), then the recogniser's low-confidence content words. Never a filler
+    /// or a small common word, at most `maxMarked`.
+    static func markedRanges(tokens: [String], misheard: [MisheardWord], lowConfidence: Set<String>) -> [Range<Int>] {
+        var out: [Range<Int>] = []
+        func add(_ r: Range<Int>) {
+            guard out.count < maxMarked, !out.contains(where: { $0.overlaps(r) }),
+                  tokens[r].contains(where: { RecognitionConfidence.isContentWord($0) }) else { return }
+            out.append(r)
+        }
+        for word in misheard { if let r = range(of: word.heard, in: tokens) { add(r) } }
+        for (index, token) in tokens.enumerated() where lowConfidence.contains(plain(token)) { add(index..<index + 1) }
         return out
     }
 
-    /// Suggestions for the selected words: the backend's, when it named exactly these words.
-    private var suggestions: [String] {
-        guard let selection else { return [] }
-        return misheardWords.first { range(of: $0.heard) == selection }?.maybe.prefix(3).map { $0 } ?? []
+    private var marked: [Range<Int>] {
+        Self.markedRanges(tokens: tokens, misheard: misheardWords, lowConfidence: lowConfidenceWords)
     }
 
-    private func useMisheard(_ found: [MisheardWord]) {
-        misheardWords = found
-        // The first word the backend doubts is selected, so its suggestions show at once.
-        if selection == nil, let first = found.lazy.compactMap({ range(of: $0.heard) }).first { selection = first }
+    /// A proposal chip: what it fills the field with, and the words it replaces (nil: a note).
+    struct Proposal: Equatable { let label: String; let fill: String; let words: Range<Int>? }
+
+    /// Proposals from the conversation (the backend read the transcript and the user's context): for the
+    /// tapped words, what they most likely were; with nothing tapped, the best guess for each marked word.
+    static func proposals(tokens: [String], misheard: [MisheardWord], selection: Range<Int>?) -> [Proposal] {
+        if let selection {
+            let exact = misheard.first { range(of: $0.heard, in: tokens) == selection }
+            let near = misheard.first { range(of: $0.heard, in: tokens)?.overlaps(selection) == true }
+            return ((exact ?? near)?.maybe ?? []).prefix(3).map { Proposal(label: $0, fill: $0, words: selection) }
+        }
+        return misheard.compactMap { word -> Proposal? in
+            guard let r = range(of: word.heard, in: tokens), let first = word.maybe.first,
+                  tokens[r].contains(where: { RecognitionConfidence.isContentWord($0) }) else { return nil }
+            return Proposal(label: "\(word.heard) → \(first)", fill: first, words: r)
+        }.prefix(3).map { $0 }
     }
 
     /// Tap a word to select it; a neighbour extends the selection (up to three words); the selected
     /// word at either end shrinks it; anything else starts again there.
     private func tap(_ index: Int) {
-        replacement = ""
         guard let current = selection else { selection = index..<index + 1; return }
         if current.count == 1, current.lowerBound == index { selection = nil }
         else if index == current.upperBound, current.count < 3 { selection = current.lowerBound..<index + 1 }
@@ -196,15 +196,18 @@ struct FixAnswerSheet: View {
         else { selection = index..<index + 1 }
     }
 
-    private var misheardWord: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Tap the word that was misheard. Marked words are the likely ones.")
+    private var fixArea: some View {
+        let marked = self.marked
+        let proposals = Self.proposals(tokens: tokens, misheard: misheardWords, selection: selection)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Tap a misheard word, then type what was said. Or just say what is wrong.")
                 .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
                 .foregroundStyle(InterviewTheme.Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
             WordFlow(spacing: 6, lineSpacing: 6) {
                 ForEach(Array(tokens.enumerated()), id: \.offset) { index, token in
                     let selected = selection?.contains(index) == true
-                    let suspect = suspectIndices.contains(index)
+                    let suspect = marked.contains { $0.contains(index) }
                     Button { tap(index) } label: {
                         Text(token)
                             .font(InterviewTheme.Font.ui(15, weight: selected || suspect ? .semibold : .regular, relativeTo: .body))
@@ -225,55 +228,66 @@ struct FixAnswerSheet: View {
                     .accessibilityIdentifier("fix-word-\(index)")
                 }
             }
-            if let selection {
-                let heard = tokens[selection].joined(separator: " ").trimmingCharacters(in: .punctuationCharacters)
-                Text("“\(heard)” was really:")
-                    .font(InterviewTheme.Font.ui(13, weight: .medium, relativeTo: .footnote))
-                    .foregroundStyle(InterviewTheme.Color.muted)
-                if !suggestions.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(suggestions.enumerated()), id: \.offset) { index, suggestion in
-                                Button { fixWord(selection, suggestion) } label: {
-                                    Text(suggestion)
-                                        .font(InterviewTheme.Font.ui(14, weight: .medium, relativeTo: .subheadline))
-                                        .foregroundStyle(InterviewTheme.Color.primary)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: InterviewTheme.Metric.chipHeight)
-                                        .background(InterviewTheme.Color.questionPill, in: Capsule())
-                                        .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("fix-word-suggestion-\(index)")
+            if !proposals.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(proposals.enumerated()), id: \.offset) { index, proposal in
+                            Button {
+                                selection = proposal.words
+                                text = proposal.fill
+                                focused = true
+                            } label: {
+                                Text(proposal.label)
+                                    .font(InterviewTheme.Font.ui(14, weight: .medium, relativeTo: .subheadline))
+                                    .foregroundStyle(InterviewTheme.Color.primary)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: InterviewTheme.Metric.chipHeight)
+                                    .background(InterviewTheme.Color.questionPill, in: Capsule())
+                                    .overlay(Capsule().stroke(InterviewTheme.Color.hairline, lineWidth: 1))
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("fix-proposal-\(index)")
                         }
                     }
                 }
-                HStack(spacing: 8) {
-                    TextField("Type the right word", text: $replacement)
-                        .font(InterviewTheme.Font.ui(15, relativeTo: .body))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.send)
-                        .focused($focus, equals: .replacement)
-                        .onSubmit { fixWord(selection, replacement) }
-                        .onChange(of: replacement) { _, value in if value.count > Self.maxWordLength { replacement = String(value.prefix(Self.maxWordLength)) } }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
-                        .accessibilityIdentifier("fix-word-field")
-                    sendButton(enabled: !trimmed(replacement).isEmpty, identifier: "fix-word-send") { fixWord(selection, replacement) }
-                }
             }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .font(InterviewTheme.Font.ui(15, relativeTo: .body))
+                    .lineLimit(1...6)
+                    .focused($focused)
+                    .onChange(of: text) { _, value in
+                        let limit = selection == nil ? Self.maxNoteLength : Self.maxWordLength
+                        if value.count > limit { text = String(value.prefix(limit)) }
+                    }
+                    .padding(12)
+                    .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
+                    .accessibilityLabel(selection == nil ? "What is wrong with the answer" : "What was really said")
+                    .accessibilityIdentifier("fix-field")
+                sendButton(enabled: !trimmed(text).isEmpty, identifier: "fix-send") { submit() }
+            }
+            Text(selection == nil
+                 ? "Rewritten from your CV, notes and what you write here. Nothing is made up."
+                 : "Only the tapped words change.")
+                .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
+                .foregroundStyle(InterviewTheme.Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func fixWord(_ range: Range<Int>, _ value: String) {
-        let meant = trimmed(value)
-        guard !meant.isEmpty else { return }
+    private var placeholder: String {
+        guard let selection else { return "e.g. I led 6 people, not 4" }
+        let heard = tokens[selection].joined(separator: " ").trimmingCharacters(in: .punctuationCharacters)
+        return "What “\(heard)” really was"
+    }
+
+    /// Tapped words: only they are replaced. Nothing tapped: the text is a note.
+    private func submit() {
+        let value = trimmed(text)
+        guard !value.isEmpty else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        onFixWord(range, meant)
+        if let selection { onFixWord(selection, value) } else { onFix(.fix(.wrongDetail, text: value)) }
         dismiss()
     }
 

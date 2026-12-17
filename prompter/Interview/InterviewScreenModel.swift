@@ -94,6 +94,30 @@ final class InterviewScreenModel {
         /// A misheard word fixed from the Fix sheet (2026-12-17). The page's title and the session's
         /// corrections change only when the new answer completes; a refusal or failure changes neither.
         var wordFix: SpeechCorrection? = nil
+        /// A Fix answer edit (not a steer): an essentially unchanged rewrite is not kept (2026-12-17).
+        var isFix = false
+    }
+
+    /// Shown when a fix came back essentially unchanged (owner, 2026-12-17: a note gave "v4 with the
+    /// same JavaScript answer"). No version is added.
+    static let noChangeNotice = "No change. Tell me more about what is wrong."
+
+    /// Whether two answers say essentially the same thing: the same words, give or take a few.
+    static func essentiallySame(_ a: [AnswerBlock], _ b: [AnswerBlock]) -> Bool {
+        func words(_ blocks: [AnswerBlock]) -> [String] {
+            blocks.map { block -> String in
+                switch block { case .prose(let text): text; case .code(let text, _): text }
+            }
+            .joined(separator: " ").lowercased()
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        }
+        let x = words(a), y = words(b)
+        if x == y { return true }
+        guard !x.isEmpty, !y.isEmpty else { return false }
+        let ratio = Double(min(x.count, y.count)) / Double(max(x.count, y.count))
+        let sx = Set(x), sy = Set(y)
+        let overlap = Double(sx.intersection(sy).count) / Double(sx.union(sy).count)
+        return ratio >= 0.85 && overlap >= 0.85
     }
 
     /// Undo after a Fix answer or steer replaced an answer: offered for `Navigator.undoWindow` seconds.
@@ -388,6 +412,7 @@ final class InterviewScreenModel {
         // Both come from the one session the coordinator already owns.
         liveFeed?.onDelta = { [weak self] delta in
             guard let self else { return }
+            cancelPrefetchOnNewSpeech(delta)
             ingestLiveDelta(delta)
             refreshRecordingFromCapture()
         }
@@ -1055,6 +1080,14 @@ final class InterviewScreenModel {
         if prefetchedAlternatives.count > 50 { prefetchedAlternatives.removeAll(); prefetchedMisheard.removeAll() }
     }
 
+    /// New speech (2026-12-17, owner): a background "Did they ask…?" lookup still under way is cancelled;
+    /// what it would return is about speech that is no longer the latest. Finished results stay cached.
+    func cancelPrefetchOnNewSpeech(_ delta: TranscriptDelta) {
+        guard delta.kind == .final, !delta.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        for (id, task) in alternativesTasks where prefetchedAlternatives[id] == nil { task.cancel() }
+        alternativesTasks = alternativesTasks.filter { prefetchedAlternatives[$0.key] != nil }
+    }
+
     /// What the Fix sheet shows: the prefetched candidates if ready, else the fetch already under
     /// way, else a fresh fetch.
     func questionAlternatives(for question: InterviewQuestion) async -> [String] {
@@ -1071,8 +1104,9 @@ final class InterviewScreenModel {
     func heardQuestion(for question: InterviewQuestion) -> String {
         let spoken = (retainedSnapshots[question.id]?.newInput ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard let newest = spoken.last(where: { $0.contains("?") }) ?? spoken.last else { return question.text }
-        return String(newest.suffix(400))
+        // Lines the recogniser split are joined (2026-12-17: "for making uh, a while?" alone lost "for").
+        guard let located = QuestionLocator.latestQuestion(in: spoken) else { return question.text }
+        return String(located.text.suffix(400))
     }
 
     /// Words of the heard question the recogniser was unsure of, for the Fix sheet to mark.
@@ -1162,7 +1196,8 @@ final class InterviewScreenModel {
 
         let requestID = UUID()
         generations[requestID] = Generation(questionID: question.id, answerID: nil, isRegeneration: true,
-                                            edit: EditRecord(previousAnswerID: question.selectedAnswerID, wordFix: wordFix))
+                                            edit: EditRecord(previousAnswerID: question.selectedAnswerID, wordFix: wordFix,
+                                                             isFix: { if case .fix = edit.kind { return true } else { return false } }()))
         requestByQuestion[question.id] = requestID
         pendingSnapshots[requestID] = snapshot
         generationFailure = nil
@@ -1840,6 +1875,22 @@ final class InterviewScreenModel {
         // Counted exactly as the backend settles it: text arrived and it was not a request for input.
         let askedForInput = (answer.need ?? pendingNeeds[requestID]) != nil
         let usable = Self.hasVisibleText(blocks) && !askedForInput
+        if let edit = generation.edit, edit.isFix, let previousID = edit.previousAnswerID,
+           let previous = question.answers.first(where: { $0.id == previousID }),
+           Self.essentiallySame(previous.blocks, blocks) {
+            // Essentially unchanged (2026-12-17): no new version; the title, the corrections and the
+            // answer on screen stay as they were.
+            question.answers.remove(at: answerIndex)
+            question.selectedAnswerID = previousID
+            questions[index] = question
+            streamedText[answerID] = nil
+            generations[requestID] = nil
+            requestByQuestion[generation.questionID] = nil
+            finishRequest(requestID)
+            navigatorNotice = Self.noChangeNotice
+            onPersist?(.now)
+            return
+        }
         if let edit = generation.edit {
             // A misheard word fixed from the sheet: the title and the session's corrections change now
             // that its answer is here — together with it, never before it.

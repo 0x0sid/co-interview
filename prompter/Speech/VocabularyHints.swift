@@ -81,15 +81,37 @@ enum VocabularyHints {
 
 /// Finds the interviewer's latest question in recent text, with no speaker labels to rely on: the
 /// last utterance in the window that reads as a question, else the last utterance.
+///
+/// 2026-12-17 (owner, "…the difference in JavaScript? for making uh, a while?"): the recogniser split
+/// one question into two results, and only the fragment "for making uh, a while?" was kept, so "for"
+/// was lost. A line that reads as a continuation (it starts in lower case or with a joining word, or
+/// is four words or fewer) is joined with the lines before it: `start...index` is what was asked.
 enum QuestionLocator {
-    static func latestQuestion(in lines: [String]) -> (index: Int, text: String)? {
+    static func latestQuestion(in lines: [String]) -> (start: Int, index: Int, text: String)? {
         guard !lines.isEmpty else { return nil }
-        for index in lines.indices.reversed() {
-            let line = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            if looksLikeQuestion(line) { return (index, line) }
+        let clean = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let found = clean.indices.reversed().first { looksLikeQuestion(clean[$0]) } ?? clean.count - 1
+        var start = found
+        var words = clean[found].split(separator: " ").count
+        while start > 0, found - start < 2, isContinuation(clean[start]) {
+            let previous = clean[start - 1].split(separator: " ").count
+            guard previous > 0, words + previous <= 45 else { break }
+            start -= 1
+            words += previous
         }
-        let last = lines.count - 1
-        return (last, lines[last].trimmingCharacters(in: .whitespacesAndNewlines))
+        return (start, found, clean[start...found].filter { !$0.isEmpty }.joined(separator: " "))
+    }
+
+    private static let joiningWords: Set<String> = ["for", "and", "or", "but", "with", "between", "of", "in", "to",
+                                                    "versus", "vs", "than", "from", "about", "like"]
+
+    /// A line that carries on the one before it rather than asking on its own.
+    static func isContinuation(_ line: String) -> Bool {
+        guard let first = line.first else { return false }
+        if first.isLowercase { return true }
+        let words = line.split(separator: " ")
+        let head = words.first.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) } ?? ""
+        return joiningWords.contains(head) || words.count <= 4
     }
 
     static func looksLikeQuestion(_ line: String) -> Bool {
