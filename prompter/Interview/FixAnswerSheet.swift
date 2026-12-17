@@ -30,6 +30,10 @@ import UIKit
 /// and what you type replaces only them; with nothing tapped, what you type is a note on what is wrong.
 /// Proposals from the conversation sit above the field as chips: one tap fills it. Only content words are
 /// marked (never "uh" or "a"), the least plausible in the conversation's topic first, at most three.
+///
+/// 2026-12-17, approved (owner) and **frozen for 1.5** (crash and data bugs only): the tappable word row
+/// is gone. The arrow chips ("making → for loop") fill the one field; "X not Y", "X -> Y" and "Y instead
+/// of X" replace exactly that word of the heard question; anything else is a note.
 struct FixAnswerSheet: View {
     let heardQuestion: String
     /// Lowercased words the recogniser was unsure of.
@@ -50,7 +54,6 @@ struct FixAnswerSheet: View {
     @State private var started = false
     @State private var text = ""
     @State private var misheardWords: [MisheardWord] = []
-    @State private var selection: Range<Int>?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -162,9 +165,6 @@ struct FixAnswerSheet: View {
         return out
     }
 
-    private var marked: [Range<Int>] {
-        Self.markedRanges(tokens: tokens, misheard: misheardWords, lowConfidence: lowConfidenceWords)
-    }
 
     /// A proposal chip: what it fills the field with, and the words it replaces (nil: a note).
     struct Proposal: Equatable { let label: String; let fill: String; let words: Range<Int>? }
@@ -184,57 +184,23 @@ struct FixAnswerSheet: View {
         }.prefix(3).map { $0 }
     }
 
-    /// Tap a word to select it; a neighbour extends the selection (up to three words); the selected
-    /// word at either end shrinks it; anything else starts again there.
-    private func tap(_ index: Int) {
-        guard let current = selection else { selection = index..<index + 1; return }
-        if current.count == 1, current.lowerBound == index { selection = nil }
-        else if index == current.upperBound, current.count < 3 { selection = current.lowerBound..<index + 1 }
-        else if index == current.lowerBound - 1, current.count < 3 { selection = index..<current.upperBound }
-        else if index == current.upperBound - 1, current.count > 1 { selection = current.lowerBound..<index }
-        else if index == current.lowerBound, current.count > 1 { selection = index + 1..<current.upperBound }
-        else { selection = index..<index + 1 }
-    }
 
+    /// Approved 2026-12-17 (owner), then frozen: no tappable word row. One field, with the arrow
+    /// chips above it. "X not Y", "X -> Y" and "Y instead of X" replace exactly that word of the heard
+    /// question (no model guess); anything else is a note.
     private var fixArea: some View {
-        let marked = self.marked
-        let proposals = Self.proposals(tokens: tokens, misheard: misheardWords, selection: selection)
+        let chips = Self.proposals(tokens: tokens, misheard: misheardWords, selection: nil)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Tap a misheard word, then type what was said. Or just say what is wrong.")
+            Text("Misheard word? Write “right word not heard word”, or tap a suggestion. Anything else is a note.")
                 .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
                 .foregroundStyle(InterviewTheme.Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            WordFlow(spacing: 6, lineSpacing: 6) {
-                ForEach(Array(tokens.enumerated()), id: \.offset) { index, token in
-                    let selected = selection?.contains(index) == true
-                    let suspect = marked.contains { $0.contains(index) }
-                    Button { tap(index) } label: {
-                        Text(token)
-                            .font(InterviewTheme.Font.ui(15, weight: selected || suspect ? .semibold : .regular, relativeTo: .body))
-                            .foregroundStyle(selected ? InterviewTheme.Color.onPrimary : InterviewTheme.Color.ink)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(selected ? InterviewTheme.Color.primary : suspect ? InterviewTheme.Color.questionPill : .clear,
-                                        in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(alignment: .bottom) {
-                                if suspect, !selected {
-                                    Rectangle().fill(InterviewTheme.Color.primary).frame(height: 1.5).padding(.horizontal, 6).offset(y: -2)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(suspect ? "\(token), maybe misheard" : token)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("fix-word-\(index)")
-                }
-            }
-            if !proposals.isEmpty {
+            if !chips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(Array(proposals.enumerated()), id: \.offset) { index, proposal in
+                        ForEach(Array(chips.enumerated()), id: \.offset) { index, proposal in
                             Button {
-                                selection = proposal.words
-                                text = proposal.fill
+                                text = proposal.label
                                 focused = true
                             } label: {
                                 Text(proposal.label)
@@ -252,42 +218,65 @@ struct FixAnswerSheet: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: $text, axis: .vertical)
+                TextField("e.g. Java scripts not JavaScript", text: $text, axis: .vertical)
                     .font(InterviewTheme.Font.ui(15, relativeTo: .body))
                     .lineLimit(1...6)
                     .focused($focused)
-                    .onChange(of: text) { _, value in
-                        let limit = selection == nil ? Self.maxNoteLength : Self.maxWordLength
-                        if value.count > limit { text = String(value.prefix(limit)) }
-                    }
+                    .onChange(of: text) { _, value in if value.count > Self.maxNoteLength { text = String(value.prefix(Self.maxNoteLength)) } }
                     .padding(12)
                     .background(InterviewTheme.Color.surface, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(InterviewTheme.Color.hairline, lineWidth: 1))
-                    .accessibilityLabel(selection == nil ? "What is wrong with the answer" : "What was really said")
+                    .accessibilityLabel("What is wrong with the answer")
                     .accessibilityIdentifier("fix-field")
                 sendButton(enabled: !trimmed(text).isEmpty, identifier: "fix-send") { submit() }
             }
-            Text(selection == nil
-                 ? "Rewritten from your CV, notes and what you write here. Nothing is made up."
-                 : "Only the tapped words change.")
+            Text("Rewritten from your CV, notes and what you write here. Nothing is made up.")
                 .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
                 .foregroundStyle(InterviewTheme.Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var placeholder: String {
-        guard let selection else { return "e.g. I led 6 people, not 4" }
-        let heard = tokens[selection].joined(separator: " ").trimmingCharacters(in: .punctuationCharacters)
-        return "What “\(heard)” really was"
+    /// What the field means: an exact word replacement in the heard question, or a note.
+    enum FieldIntent: Equatable {
+        case replace(words: Range<Int>, with: String)
+        case note(String)
     }
 
-    /// Tapped words: only they are replaced. Nothing tapped: the text is a note.
+    /// "X not Y" / "X, not Y" (X is right), "X -> Y" / "X → Y" / "X => Y" (X was heard), "Y instead of X"
+    /// (Y is right). Only when the heard part is found, as whole words, in the heard question; otherwise
+    /// (or for anything else) the text is a note. No guessing.
+    static func intent(of input: String, heardQuestion: String) -> FieldIntent {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        func clean(_ part: Substring) -> String {
+            part.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’.,!?;:")))
+        }
+        func match(_ pattern: String) -> (String, String)? {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)), m.numberOfRanges == 3,
+                  let a = Range(m.range(at: 1), in: value), let b = Range(m.range(at: 2), in: value) else { return nil }
+            return (clean(value[a]), clean(value[b]))
+        }
+        var pair: (heard: String, meant: String)?
+        if let (heard, meant) = match(#"^(.+?)\s*(?:->|→|=>)\s*(.+)$"#) { pair = (heard, meant) }
+        else if let (meant, heard) = match(#"^(.+?)\s+instead\s+of\s+(.+)$"#) { pair = (heard, meant) }
+        else if let (meant, heard) = match(#"^(.+?),?\s+not\s+(.+)$"#) { pair = (heard, meant) }
+        let tokens = InterviewScreenModel.words(of: heardQuestion)
+        guard let pair, !pair.heard.isEmpty, !pair.meant.isEmpty,
+              pair.heard.split(separator: " ").count <= 4, pair.meant.count <= maxWordLength,
+              pair.heard.caseInsensitiveCompare(pair.meant) != .orderedSame,
+              let words = range(of: pair.heard, in: tokens) else { return .note(value) }
+        return .replace(words: words, with: pair.meant)
+    }
+
     private func submit() {
         let value = trimmed(text)
         guard !value.isEmpty else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        if let selection { onFixWord(selection, value) } else { onFix(.fix(.wrongDetail, text: value)) }
+        switch Self.intent(of: value, heardQuestion: heardQuestion) {
+        case .replace(let words, let meant): onFixWord(words, meant)
+        case .note(let note): onFix(.fix(.wrongDetail, text: note))
+        }
         dismiss()
     }
 

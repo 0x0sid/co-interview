@@ -508,6 +508,41 @@ struct MisheardCorrectionTests {
     }
 
     @Test
+    func theFieldReadsExactReplacementsAndEverythingElseIsANote() throws {
+        let js = InterviewScreenModel.words(of: Self.jsHeard)
+        let jsIndex = try #require(js.firstIndex(of: "JavaScript?"))
+        #expect(FixAnswerSheet.intent(of: "Java scripts not JavaScript", heardQuestion: Self.jsHeard) == .replace(words: jsIndex..<jsIndex + 1, with: "Java scripts"))
+        #expect(FixAnswerSheet.intent(of: "Java scripts, not JavaScript.", heardQuestion: Self.jsHeard) == .replace(words: jsIndex..<jsIndex + 1, with: "Java scripts"))
+        let making = try #require(js.firstIndex(of: "making"))
+        #expect(FixAnswerSheet.intent(of: "making -> for loop", heardQuestion: Self.jsHeard) == .replace(words: making..<making + 1, with: "for loop"))
+        #expect(FixAnswerSheet.intent(of: "making → for loop", heardQuestion: Self.jsHeard) == .replace(words: making..<making + 1, with: "for loop"),
+                "a suggestion chip's own text")
+        let price = InterviewScreenModel.words(of: Self.heard)
+        let p = try #require(price.firstIndex(of: "price"))
+        #expect(FixAnswerSheet.intent(of: "file system instead of price system", heardQuestion: Self.heard) == .replace(words: p..<p + 2, with: "file system"))
+        #expect(FixAnswerSheet.intent(of: "\"file\" not \"price\"", heardQuestion: Self.heard) == .replace(words: p..<p + 1, with: "file"))
+        // Anything else is a note: no replacement is guessed.
+        #expect(FixAnswerSheet.intent(of: "I led 6 people, not 4", heardQuestion: Self.heard) == .note("I led 6 people, not 4"), "4 was never heard")
+        #expect(FixAnswerSheet.intent(of: "Too generic, use my Lumen Pay work", heardQuestion: Self.heard) == .note("Too generic, use my Lumen Pay work"))
+        #expect(FixAnswerSheet.intent(of: "file system", heardQuestion: Self.heard) == .note("file system"), "a bare word replaces nothing")
+        #expect(FixAnswerSheet.intent(of: "POS not POS", heardQuestion: Self.heard) == .note("POS not POS"))
+    }
+
+    @Test
+    func javaScriptsNotJavaScriptReplacesOnlyThatWordInOneRequest() throws {
+        let (model, feed, client, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        guard case .replace(let words, let meant) = FixAnswerSheet.intent(of: "file not price", heardQuestion: Self.heard) else {
+            Issue.record("not read as a replacement"); return
+        }
+        let before = (feed.discussionRequests.count, client.calls.count)
+        model.fixMisheardWord(in: page, heard: Self.heard, words: words, replacement: meant, now: Date().addingTimeInterval(60))
+        #expect(feed.discussionRequests.count == before.0 + 1 && client.calls.count == before.1)
+        #expect(feed.discussionRequests.last?.discussion.navigatorEdit
+                == .fix(.wrongQuestion, question: "Uh, what's the difference between POS and POC and, um, in Java, where is the file system saved?"))
+    }
+
+    @Test
     func anEssentiallyUnchangedFixAddsNoVersion() throws {
         let (model, feed, _, gate) = proPage(); _ = gate
         let page = try #require(model.currentQuestion)
