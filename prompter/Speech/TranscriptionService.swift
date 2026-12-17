@@ -85,7 +85,9 @@ final class TranscriptionService: Transcribing, @unchecked Sendable {
             locale: resolvedLocale,
             transcriptionOptions: [],
             reportingOptions: [.volatileResults, .fastResults],
-            attributeOptions: [.audioTimeRange]
+            // `.transcriptionConfidence` (2026-12-17): per-run confidence, so question repair can ask
+            // about the words the recogniser itself was unsure of (`RecognitionConfidence`).
+            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
         )
 
         // `.processLifetime` keeps the on-device model loaded for the life of the app process.
@@ -180,7 +182,11 @@ final class TranscriptionService: Transcribing, @unchecked Sendable {
                         }
                         #endif
 
-                        if let delta = transcriptStream.ingest(text: text, isFinal: result.isFinal, at: elapsed) {
+                        let unsure = result.isFinal ? RecognitionConfidence.lowWords(RecognitionConfidence.runs(of: result.text)) : []
+                        #if DEBUG
+                        if result.isFinal, !unsure.isEmpty { print("[Confidence] suspects=\(unsure)") }
+                        #endif
+                        if let delta = transcriptStream.ingest(text: text, isFinal: result.isFinal, at: elapsed, lowConfidenceWords: unsure) {
                             deltaContinuation.yield(delta)
                         }
                     }

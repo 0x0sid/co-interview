@@ -193,16 +193,25 @@ enum NavigatorError: Error, Equatable, Sendable {
 /// The JSON navigator endpoints. Streaming ones (Fix, Steer) go through the answer stream instead.
 protocol NavigatorClient: Sendable {
     func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair
+    /// With `suspects` (2026-12-17): words the recogniser was unsure of; the model is asked about them
+    /// even when the CV-based matcher found nothing.
+    func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String, suspects: [String]) async throws -> QuestionRepair
     func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion
     /// Fix answer's "Did they ask…?": up to three other questions the speaker may have meant.
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String]
-    /// Fix answer's "Misheard or wrong?" note → the misheard word pairs to apply to the whole session.
-    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection]
+    /// The same request with its misheard words (2026-12-17): words of the heard question that do not
+    /// fit the conversation, each with up to three things it may have been.
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives
 }
 
 extension NavigatorClient {
+    func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String, suspects: [String]) async throws -> QuestionRepair {
+        try await repair(question: question, transcript: transcript, context: context, sessionKind: sessionKind, interviewID: interviewID)
+    }
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] { [] }
-    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] { [] }
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives {
+        QuestionAlternatives(questions: try await alternatives(question: question, transcript: transcript, context: context, interviewID: interviewID), misheard: nil)
+    }
 }
 
 /// A word speech recognition got wrong in this session, and what was really said (2026-12-15).
@@ -223,41 +232,20 @@ struct SpeechCorrection: Codable, Equatable, Sendable {
         return result
     }
 
-    /// The device's own reading of a note, used when the backend cannot be asked: "X, not Y",
-    /// "X instead of Y", "not Y but X", "Y → X", "Y should be X". Kept only if Y was really heard.
-    static func fromNote(_ note: String, heardIn said: String) -> [SpeechCorrection] {
-        let text = note.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
-        let patterns: [(String, meant: Int, heard: Int)] = [
-            ("^(?:they said |it was |i said |he said |she said )?(.+?),?\\s+not\\s+(.+)$", 1, 2),
-            ("^(.+?)\\s+instead of\\s+(.+)$", 1, 2),
-            ("^not\\s+(.+?),?\\s+but\\s+(.+)$", 2, 1),
-            ("^(.+?)\\s*(?:->|→|=>)\\s*(.+)$", 2, 1),
-            ("^(.+?)\\s+(?:should be|means|meant|is actually|was actually)\\s+(.+)$", 2, 1),
-        ]
-        let strip: (String) -> String = { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'«»“” ")) }
-        for (pattern, meantAt, heardAt) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                  let heardRange = Range(match.range(at: heardAt), in: text),
-                  let meantRange = Range(match.range(at: meantAt), in: text) else { continue }
-            let heard = strip(String(text[heardRange])), meant = strip(String(text[meantRange]))
-            guard !heard.isEmpty, !meant.isEmpty, heard.split(separator: " ").count <= 4, meant.split(separator: " ").count <= 4,
-                  heard.lowercased() != meant.lowercased(),
-                  apply([SpeechCorrection(heard: heard, meant: "\u{1}")], to: said).contains("\u{1}") else { return [] }
-            return [SpeechCorrection(heard: heard, meant: meant)]
-        }
-        return []
-    }
 }
 
-/// `POST /v1/navigator/corrections`.
-struct SpeechCorrections: Decodable, Sendable {
-    let corrections: [SpeechCorrection]
-}
 
 /// `POST /v1/navigator/alternatives`.
 struct QuestionAlternatives: Decodable, Equatable, Sendable {
     let questions: [String]
+    /// Absent from backends before 2026-12-17.
+    var misheard: [MisheardWord]?
+}
+
+/// A word (or short phrase) of the heard question that may have been misheard, with suggestions.
+struct MisheardWord: Decodable, Equatable, Sendable {
+    let heard: String
+    let maybe: [String]
 }
 
 struct BackendNavigatorClient: NavigatorClient {
@@ -266,10 +254,16 @@ struct BackendNavigatorClient: NavigatorClient {
     var session: URLSession = .shared
 
     func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair {
-        try await post("v1/navigator/repair", [
+        try await repair(question: question, transcript: transcript, context: context, sessionKind: sessionKind, interviewID: interviewID, suspects: [])
+    }
+
+    func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String, suspects: [String]) async throws -> QuestionRepair {
+        var body: [String: Any] = [
             "question": question, "transcript": transcript, "context": context,
             "session_kind": sessionKind, "interview_id": interviewID,
-        ], timeout: Navigator.repairTimeout)
+        ]
+        if !suspects.isEmpty { body["suspects"] = suspects }
+        return try await post("v1/navigator/repair", body, timeout: Navigator.repairTimeout)
     }
 
     func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion {
@@ -279,17 +273,13 @@ struct BackendNavigatorClient: NavigatorClient {
     }
 
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] {
-        let reply: QuestionAlternatives = try await post("v1/navigator/alternatives", [
-            "question": question, "transcript": transcript, "context": context, "interview_id": interviewID,
-        ], timeout: 8)
-        return reply.questions
+        try await alternativesWithMisheard(question: question, transcript: transcript, context: context, interviewID: interviewID).questions
     }
 
-    func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] {
-        let reply: SpeechCorrections = try await post("v1/navigator/corrections", [
-            "note": note, "question": question, "questions": questions, "transcript": transcript, "interview_id": interviewID,
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives {
+        try await post("v1/navigator/alternatives", [
+            "question": question, "transcript": transcript, "context": context, "interview_id": interviewID,
         ], timeout: 8)
-        return reply.corrections
     }
 
     private func post<T: Decodable>(_ path: String, _ body: [String: Any], timeout: TimeInterval) async throws -> T {

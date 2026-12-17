@@ -282,7 +282,12 @@ struct InterviewScreen: View {
         // in place on the page, with Undo.
         .sheet(isPresented: $model.isFixSheetPresented) {
             if let question = model.currentQuestion {
-                FixAnswerSheet(heardQuestion: question.text,
+                let heard = model.heardQuestion(for: question)
+                FixAnswerSheet(heardQuestion: heard,
+                               lowConfidenceWords: model.lowConfidenceWords,
+                               initialMisheard: model.prefetchedMisheard[question.id],
+                               misheard: { model.prefetchedMisheard[question.id] ?? [] },
+                               onFixWord: { range, meant in model.fixMisheardWord(in: question, heard: heard, words: range, replacement: meant) },
                                initialAlternatives: model.prefetchedAlternatives[question.id],
                                loadAlternatives: { await model.questionAlternatives(for: question) }) { edit in
                     model.applyEdit(edit, to: question)

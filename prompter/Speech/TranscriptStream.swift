@@ -16,6 +16,9 @@ struct TranscriptDelta: Sendable, Equatable {
     /// Audio-session-relative time (seconds since the transcriber started), used to measure
     /// time-to-first-volatile-result (§16 M2 gate) and to timestamp tokens for the matcher.
     let timestamp: TimeInterval
+    /// Final results only: words the recogniser was unsure of (`RecognitionConfidence`). Empty when
+    /// confidence was not reported.
+    var lowConfidenceWords: [String] = []
 }
 
 /// Merges volatile/finalized transcription results into normalized token deltas, per Apple's
@@ -31,13 +34,15 @@ final class TranscriptStream: @unchecked Sendable {
 
     /// Feed one raw transcription result. Returns the delta to publish, or nil if there's
     /// nothing new worth reporting (e.g. an empty/whitespace-only update).
-    func ingest(text: String, isFinal: Bool, at timestamp: TimeInterval) -> TranscriptDelta? {
+    func ingest(text: String, isFinal: Bool, at timestamp: TimeInterval, lowConfidenceWords: [String] = []) -> TranscriptDelta? {
         if isFinal {
             volatileText = ""
             let words = Tokenizer.normalize(text)
             guard !words.isEmpty else { return nil }
             let tokens = words.map { Token($0, at: timestamp) }
-            return TranscriptDelta(text: text, tokens: tokens, kind: .final, timestamp: timestamp)
+            var delta = TranscriptDelta(text: text, tokens: tokens, kind: .final, timestamp: timestamp)
+            delta.lowConfidenceWords = lowConfidenceWords
+            return delta
         }
 
         guard !text.isEmpty else { return nil }

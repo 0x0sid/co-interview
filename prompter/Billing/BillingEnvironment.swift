@@ -83,3 +83,4 @@ enum BillingEnvironment {
         return trimmed
     }
 }
+    

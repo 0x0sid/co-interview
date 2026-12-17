@@ -222,21 +222,30 @@ final class CopilotSessionCoordinator {
     /// "interview", "sales-call" or "meeting", for repair's prompt.
     var sessionKindForRepair = "interview"
 
+    /// Words the recogniser was unsure of in the last stretch of speech (`RecognitionConfidence`).
+    private(set) var recentLowConfidence: [String] = []
+    static let lowConfidenceMemory = 80
+
     /// Repairs the latest question in `request` (backend `/v1/navigator/repair`), within
     /// `Navigator.repairTimeout`. Anything but a confident change — unsure, unchanged, slow, offline,
     /// refused — leaves the request exactly as it was: repair can delay Generate by at most the
     /// timeout and can never block it.
-    nonisolated static func repaired(_ request: AnswerRequest, client: any NavigatorClient, sessionKind: String) async -> AnswerRequest {
+    nonisolated static func repaired(_ request: AnswerRequest, client: any NavigatorClient, sessionKind: String,
+                                     lowConfidence: Set<String> = []) async -> AnswerRequest {
         guard let located = QuestionLocator.latestQuestion(in: request.newInput) else { return request }
         let context = [request.projectInstructions, request.extraContext]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-        guard !context.isEmpty else { return request }      // nothing to check the words against
+        // Words the recogniser was unsure of, and that the user's own CV and notes do not explain
+        // (2026-12-17): the model is asked about them even with no CV, judged by the conversation's topic.
+        let vocabulary = Set(VocabularyHints.terms(from: context).flatMap { Tokenizer.normalize($0) })
+        let suspects = RecognitionConfidence.suspects(in: located.text, lowConfidence: lowConfidence, vocabulary: vocabulary)
+        guard !context.isEmpty || !suspects.isEmpty else { return request }      // nothing to check the words against
         let transcript = QuestionLocator.recentText(request.recentConversation)
         let interviewID = request.interviewID ?? ""
         let result: QuestionRepair? = await withTaskGroup(of: QuestionRepair?.self) { group in
             group.addTask {
                 try? await client.repair(question: located.text, transcript: transcript, context: context,
-                                         sessionKind: sessionKind, interviewID: interviewID)
+                                         sessionKind: sessionKind, interviewID: interviewID, suspects: suspects)
             }
             group.addTask {
                 try? await Task.sleep(for: .seconds(Navigator.repairTimeout))
@@ -299,6 +308,9 @@ final class CopilotSessionCoordinator {
 
         // 2. Conversation log: stable identities, dedupe, bounded window.
         guard let (_, didFinalize) = conversation.ingest(delta, overlapsReading: overlapsReading) else { return }
+        if !delta.lowConfidenceWords.isEmpty {
+            recentLowConfidence = Array((recentLowConfidence + delta.lowConfidenceWords).suffix(Self.lowConfidenceMemory))
+        }
         onTranscriptChanged?()
 
         // 3. Detection policy.
@@ -837,10 +849,11 @@ final class CopilotSessionCoordinator {
         let repairClient = (request.requestedAction == nil && request.fix == nil && request.steer == nil
             && !request.newInput.isEmpty && hearsItRight()) ? navigatorClient : nil
         let sessionKind = sessionKindForRepair
+        let lowConfidence = Set(recentLowConfidence)
         generationTasks[versionID] = Task { [weak self] in
             var request = request
             if let repairClient {
-                request = await Self.repaired(request, client: repairClient, sessionKind: sessionKind)
+                request = await Self.repaired(request, client: repairClient, sessionKind: sessionKind, lowConfidence: lowConfidence)
             }
             let stream = provider.generate(request)
             var assembler = StreamingAnswerAssembler()

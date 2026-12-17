@@ -337,17 +337,46 @@ struct AskNextOneTapAndPrefetchTests {
     }
 }
 
-// MARK: - Misheard or wrong?, auto-fix and the footer Undo (2026-12-15)
+// MARK: - Misheard words: the phone run of 2026-12-17 ("price system" for "file system")
 
 @MainActor
 struct MisheardCorrectionTests {
     typealias Support = ManualGenerationTests
+    nonisolated static let heard = "Uh, what's the difference between POS and POC and, um, in Java, where is the price system saved?"
 
-    struct CorrectionsClient: NavigatorClient {
-        var found: [SpeechCorrection]
-        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair { throw NavigatorError.unavailable }
-        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion { throw NavigatorError.unavailable }
-        func corrections(note: String, question: String, questions: [String], transcript: String, interviewID: String) async throws -> [SpeechCorrection] { found }
+    /// Counts every navigator call, so "one tap, one request" can be checked.
+    final class CountingClient: NavigatorClient, @unchecked Sendable {
+        var calls: [String] = []
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair {
+            calls.append("repair"); throw NavigatorError.unavailable
+        }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion {
+            calls.append("askNext"); throw NavigatorError.unavailable
+        }
+        func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] {
+            calls.append("alternatives"); return []
+        }
+    }
+
+    /// The gate is returned so it stays alive: the model holds it weakly.
+    private func proPage() -> (InterviewScreenModel, ManualGenerationTests.RecordingFeed, CountingClient, FakeGate) {
+        let (model, feed) = Support.make()
+        let gate = FakeGate(allows: true, freeRemaining: nil)
+        gate.isPro = true
+        var caps = AccessSnapshot.Capabilities(); caps.fix_answer = true
+        gate.capabilities = caps
+        model.accessGate = gate
+        let client = CountingClient()
+        model.navigatorClientOverride = client
+        Support.speak(Self.heard, in: model)
+        Support.tap(model, at: 0)
+        Support.completeActiveRequest(model, feed)
+        return (model, feed, client, gate)
+    }
+
+    private func priceRange() throws -> Range<Int> {
+        let index = try #require(InterviewScreenModel.words(of: Self.heard).firstIndex(of: "price"))
+        return index..<index + 1
     }
 
     @Test
@@ -357,47 +386,86 @@ struct MisheardCorrectionTests {
     }
 
     @Test
-    func theDeviceReadsCommonPhrasingsAndIgnoresAWrongDetail() {
-        let said = "Years of study to become an injury?"
-        for note in ["engineering, not injury", "They said engineering, not injury.", "engineering instead of injury", "not injury but engineering", "injury → engineering", "injury should be engineering"] {
-            #expect(SpeechCorrection.fromNote(note, heardIn: said) == [SpeechCorrection(heard: "injury", meant: "engineering")], "\(note)")
-        }
-        #expect(SpeechCorrection.fromNote("I led a team of 6, not 4", heardIn: said).isEmpty, "4 was never heard: a wrong detail, not a misheard word")
-    }
-
-    private func proModel() -> (InterviewScreenModel, ManualGenerationTests.RecordingFeed) {
-        let (model, feed) = Support.make()
-        let gate = FakeGate(allows: true, freeRemaining: nil)
-        gate.isPro = true
-        var caps = AccessSnapshot.Capabilities(); caps.fix_answer = true
-        gate.capabilities = caps
-        model.accessGate = gate
-        return (model, feed)
+    func onlyTheChosenWordIsReplacedNeverItsSoundAlikes() throws {
+        let fixed = try #require(InterviewScreenModel.replacing(try priceRange(), of: Self.heard, with: "file"))
+        #expect(fixed == "Uh, what's the difference between POS and POC and, um, in Java, where is the file system saved?")
+        let words = InterviewScreenModel.words(of: Self.heard)
+        let two = try #require(words.firstIndex(of: "price"))
+        #expect(InterviewScreenModel.replacing(two..<two + 2, of: Self.heard, with: "file system")?.hasSuffix("where is the file system saved?") == true,
+                "two words, and the question mark after them, kept")
+        let pos = try #require(words.firstIndex(of: "POS"))
+        #expect(InterviewScreenModel.replacing(pos..<pos + 1, of: Self.heard, with: "POJO")?.contains("between POJO and POC") == true)
     }
 
     @Test
-    func aMisheardWordRewritesEveryQuestionAndEveryNewOne() async throws {
-        typealias M = InterviewScreenModelTests
-        let (model, feed) = M.makeModel()
-        model.navigatorClientOverride = CorrectionsClient(found: [SpeechCorrection(heard: "in jury", meant: "engineering")])
-        let question = M.detectAndGenerate("Where do you see yourself in five years of injury?", answer: "Leading a team.", in: model, feed: feed)
-        await model.learnCorrections(from: "engineering, not injury", question: question)
-        #expect(model.speechCorrections.map(\.heard) == ["injury", "in jury"], "the device's reading, then the backend's other forms")
-        #expect(model.questions[0].text == "Where do you see yourself in five years of engineering?")
-        #expect(model.correctionsNote.contains("«injury» means «engineering»"), "later answers are told")
-        _ = M.detectAndGenerate("How many years of in jury study did that take?", answer: "Five.", in: model, feed: feed)
-        #expect(model.questions.last?.text == "How many years of engineering study did that take?", "a new question is corrected as it arrives")
+    func theHeardQuestionIsWhatWasSaidNotTheTitle() throws {
+        let (model, _, _, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        #expect(model.heardQuestion(for: page) == Self.heard)
     }
 
     @Test
-    func checkMyDocumentsIsNotReadAsAMisheardWord() throws {
-        let (model, feed) = proModel()
-        model.navigatorClientOverride = CorrectionsClient(found: [SpeechCorrection(heard: "earth", meant: "mars")])
-        Support.speak("What's the size of earth?", in: model)
-        Support.tap(model, at: 0)
-        Support.completeActiveRequest(model, feed)
-        model.applyEdit(.fix(.wrongDetail, text: InterviewScreenModel.checkDocumentsNote), now: Date().addingTimeInterval(10))
+    func oneTapSendsOneRequestAndTheTitleChangesWithTheAnswer() throws {
+        let (model, feed, client, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        let titleBefore = page.text
+        let requestsBefore = feed.discussionRequests.count
+        let callsBefore = client.calls.count
+        model.fixMisheardWord(in: page, heard: Self.heard, words: try priceRange(), replacement: "file", now: Date().addingTimeInterval(60))
+        #expect(feed.discussionRequests.count == requestsBefore + 1, "one request")
+        #expect(client.calls.count == callsBefore, "no second request beside the fix (2026-12-17: it tripped the 800 ms burst gap)")
+        let sent = try #require(feed.discussionRequests.last)
+        #expect(sent.discussion.navigatorEdit == .fix(.wrongQuestion, question: "Uh, what's the difference between POS and POC and, um, in Java, where is the file system saved?"))
+        #expect(model.currentQuestion?.text == titleBefore, "the title waits for the answer")
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        #expect(model.currentQuestion?.text == titleBefore)
+        model.handle(.answerTopicResolved(requestID: sent.requestID, topic: "POS vs POC and the Java file system"))
+        model.handle(.answerCompleted(requestID: sent.requestID, blocks: [.prose("Files are saved by the file system.")], highlight: nil))
+        #expect(model.currentQuestion?.text == "POS vs POC and the Java file system", "title and answer change together")
+        #expect(model.speechCorrections == [SpeechCorrection(heard: "price", meant: "file")])
+    }
+
+    @Test
+    func aRefusedFixChangesNeitherTheTitleNorTheAnswer() throws {
+        let (model, feed, _, gate) = proPage(); _ = gate
+        let page = try #require(model.currentQuestion)
+        let original = try #require(page.selectedAnswer)
+        model.fixMisheardWord(in: page, heard: Self.heard, words: try priceRange(), replacement: "file", now: Date().addingTimeInterval(60))
+        let sent = try #require(feed.discussionRequests.last)
+        model.handle(.answerStarted(requestID: sent.requestID, questionID: sent.questionID))
+        model.handle(.answerFailed(requestID: sent.requestID, message: "That was a lot at once. Try again in a few seconds."))
+        let after = try #require(model.currentQuestion)
+        #expect(after.text == page.text, "the title stays")
+        #expect(after.selectedAnswer?.id == original.id, "the old answer stays selected")
+        #expect(model.speechCorrections.isEmpty, "nothing learned from a fix that did not happen")
+    }
+
+    @Test
+    func aLearnedWordFixesOnlyThatWordInLaterQuestions() {
+        let (model, _, _, gate) = proPage(); _ = gate
+        model.learn([SpeechCorrection(heard: "price system", meant: "file system")])
+        Support.speak("Where is the price list kept?", in: model)
+        Support.speak("And who owns the price system?", in: model)
+        let texts = model.questions.map(\.text)
+        #expect(!texts.contains { $0.contains("file list") }, "a sound-alike is never replaced")
+        #expect(model.correctionsNote.contains("«price system» means «file system»"))
+    }
+
+    @Test
+    func checkMyDocumentsIsOneRequestAndLearnsNothing() throws {
+        let (model, feed, client, gate) = proPage(); _ = gate
+        let before = feed.discussionRequests.count
+        model.applyEdit(.fix(.wrongDetail, text: InterviewScreenModel.checkDocumentsNote), now: Date().addingTimeInterval(60))
+        #expect(feed.discussionRequests.count == before + 1 && client.calls.filter { $0 != "alternatives" }.isEmpty)
         #expect(model.speechCorrections.isEmpty)
+    }
+
+    @Test
+    func lowConfidenceWordsComeFromTheRecognisersOwnScores() {
+        let runs: [(text: String, confidence: Double?)] = [("where is the", 0.92), ("price", 0.31), ("system saved", 0.8), ("um", nil)]
+        #expect(RecognitionConfidence.lowWords(runs) == ["price"])
+        #expect(RecognitionConfidence.suspects(in: Self.heard, lowConfidence: ["price", "pos", "the"], vocabulary: ["pos"]) == ["price"],
+                "a common word is never a suspect, nor a term the CV and notes explain")
     }
 
     @Test
@@ -464,6 +532,30 @@ struct QuestionRepairClientTests {
         let elapsed = ContinuousClock.now - started
         #expect(out.newInput == ["Have you worked with Klotkod?"], "sent as heard")
         #expect(elapsed < .seconds(Navigator.repairTimeout + 0.8), "Generate waits at most about the limit")
+    }
+
+    final class SuspectClient: NavigatorClient, @unchecked Sendable {
+        var sentSuspects: [[String]] = []
+        let result: QuestionRepair
+        init(result: QuestionRepair) { self.result = result }
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair { result }
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String, suspects: [String]) async throws -> QuestionRepair {
+            sentSuspects.append(suspects); return result
+        }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion { throw NavigatorError.unavailable }
+    }
+
+    @Test
+    func aLowConfidenceWordIsRepairedEvenWithNoCv() async {
+        let heard = MisheardCorrectionTests.heard
+        let fixed = heard.replacingOccurrences(of: "price system", with: "file system")
+        let client = SuspectClient(result: QuestionRepair(heard: heard, question: fixed, changed: true, unsure: false))
+        let out = await CopilotSessionCoordinator.repaired(request([heard], instructions: ""), client: client, sessionKind: "interview", lowConfidence: ["price"])
+        #expect(client.sentSuspects == [["price"]], "the recogniser's suspect is sent")
+        #expect(out.newInput == [fixed])
+        let quiet = SuspectClient(result: QuestionRepair(heard: heard, question: fixed, changed: true, unsure: false))
+        let untouched = await CopilotSessionCoordinator.repaired(request([heard], instructions: ""), client: quiet, sessionKind: "interview", lowConfidence: [])
+        #expect(quiet.sentSuspects.isEmpty && untouched.newInput == [heard], "no suspect and no CV: nothing is sent")
     }
 
     @Test

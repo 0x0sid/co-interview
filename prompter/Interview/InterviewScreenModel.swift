@@ -91,6 +91,9 @@ final class InterviewScreenModel {
 
     struct EditRecord: Equatable {
         let previousAnswerID: UUID?
+        /// A misheard word fixed from the Fix sheet (2026-12-17). The page's title and the session's
+        /// corrections change only when the new answer completes; a refusal or failure changes neither.
+        var wordFix: SpeechCorrection? = nil
     }
 
     /// Undo after a Fix answer or steer replaced an answer: offered for `Navigator.undoWindow` seconds.
@@ -1028,6 +1031,8 @@ final class InterviewScreenModel {
 
     /// "Did they ask…?" candidates already fetched, per page, so the Fix sheet opens with them.
     private(set) var prefetchedAlternatives: [UUID: [String]] = [:]
+    /// Misheard words of each page's heard question, fetched with its candidates (2026-12-17).
+    private(set) var prefetchedMisheard: [UUID: [MisheardWord]] = [:]
     private var alternativesTasks: [UUID: Task<[String], Never>] = [:]
 
     /// Starts fetching a finished page's candidates in the background (Pro, Fix live). Replaces any
@@ -1040,11 +1045,14 @@ final class InterviewScreenModel {
         let task = Task { [weak self] () -> [String] in
             guard let self else { return [] }
             let found = await self.fetchQuestionAlternatives(for: question)
-            if !Task.isCancelled { self.prefetchedAlternatives[id] = found }
-            return found
+            if !Task.isCancelled {
+                self.prefetchedAlternatives[id] = found.questions
+                self.prefetchedMisheard[id] = found.misheard ?? []
+            }
+            return found.questions
         }
         alternativesTasks[id] = task
-        if prefetchedAlternatives.count > 50 { prefetchedAlternatives.removeAll() }
+        if prefetchedAlternatives.count > 50 { prefetchedAlternatives.removeAll(); prefetchedMisheard.removeAll() }
     }
 
     /// What the Fix sheet shows: the prefetched candidates if ready, else the fetch already under
@@ -1052,24 +1060,66 @@ final class InterviewScreenModel {
     func questionAlternatives(for question: InterviewQuestion) async -> [String] {
         if let ready = prefetchedAlternatives[question.id] { return ready }
         if let running = alternativesTasks[question.id] { return await running.value }
-        return await fetchQuestionAlternatives(for: question)
+        let found = await fetchQuestionAlternatives(for: question)
+        prefetchedMisheard[question.id] = found.misheard ?? []
+        return found.questions
+    }
+
+    /// What was actually heard for a page (2026-12-17): the newest line of its own speech that asks
+    /// something, else its newest line, else its title. The title is often the model's summary
+    /// ("POS vs POC and Java pricing storage"), which is not what a misheard word can be found in.
+    func heardQuestion(for question: InterviewQuestion) -> String {
+        let spoken = (retainedSnapshots[question.id]?.newInput ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard let newest = spoken.last(where: { $0.contains("?") }) ?? spoken.last else { return question.text }
+        return String(newest.suffix(400))
+    }
+
+    /// Words of the heard question the recogniser was unsure of, for the Fix sheet to mark.
+    var lowConfidenceWords: Set<String> { Set(liveFeed?.coordinator.recentLowConfidence ?? []) }
+
+    /// Fix answer → a misheard word (2026-12-17): **one request**, a "wrong question" fix carrying the
+    /// heard question with only the chosen words replaced. The title changes when that answer
+    /// completes, never before; nothing else is replaced, and no other request is sent.
+    func fixMisheardWord(in question: InterviewQuestion, heard: String, words: Range<Int>, replacement: String, now: Date = Date()) {
+        let meant = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !meant.isEmpty, let corrected = Self.replacing(words, of: heard, with: meant) else { return }
+        let tokens = Self.words(of: heard)
+        let pair = SpeechCorrection(heard: tokens[words].joined(separator: " ").trimmingCharacters(in: .punctuationCharacters), meant: meant)
+        applyEdit(.fix(.wrongQuestion, question: corrected), to: question, now: now, wordFix: pair)
+    }
+
+    /// The heard question split into words as the Fix sheet shows them (punctuation stays attached).
+    static func words(of heard: String) -> [String] {
+        heard.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// `heard` with only the words at `range` replaced; the punctuation around them is kept.
+    static func replacing(_ range: Range<Int>, of heard: String, with meant: String) -> String? {
+        var tokens = words(of: heard)
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= tokens.count else { return nil }
+        let leading = String(tokens[range.lowerBound].prefix(while: { $0.isPunctuation }))
+        let trailing = String(tokens[range.upperBound - 1].reversed().prefix(while: { $0.isPunctuation }).reversed())
+        tokens.replaceSubrange(range, with: [leading + meant + trailing])
+        return tokens.joined(separator: " ")
     }
 
     /// Fix answer's "Did they ask…?" (2026-12-14): up to three other questions the speaker may have
     /// meant, from the last dozen lines said. Empty when the backend has none, is unreachable or the
     /// user is not Pro: the sheet then simply shows no candidates. Uses no Pro action.
-    private func fetchQuestionAlternatives(for question: InterviewQuestion) async -> [String] {
-        guard navigator.showsFix, !navigator.isLocked, let client = navigatorClient else { return [] }
+    private func fetchQuestionAlternatives(for question: InterviewQuestion) async -> QuestionAlternatives {
+        guard navigator.showsFix, !navigator.isLocked, let client = navigatorClient else { return QuestionAlternatives(questions: []) }
         let said = transcript.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let recent = String(said.suffix(12).joined(separator: "\n").suffix(11_000))
         let ownContext = String([liveFeed?.coordinator.project.instructions ?? "", context.note]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             .joined(separator: "\n\n").prefix(4_000))
         let interviewID = liveFeed?.coordinator.sessionID.uuidString ?? ""
-        let heard = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = (try? await client.alternatives(question: String(heard.prefix(1_000)), transcript: recent,
-                                                    context: ownContext, interviewID: interviewID)) ?? []
-        return Array(found.filter { $0.caseInsensitiveCompare(heard) != .orderedSame }.prefix(3))
+        let heard = heardQuestion(for: question).trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = (try? await client.alternativesWithMisheard(question: String(heard.prefix(1_000)), transcript: recent,
+                                                                 context: ownContext, interviewID: interviewID)) ?? QuestionAlternatives(questions: [])
+        let questions = Array(found.questions.filter { $0.caseInsensitiveCompare(heard) != .orderedSame && $0.caseInsensitiveCompare(question.text) != .orderedSame }.prefix(3))
+        return QuestionAlternatives(questions: questions, misheard: found.misheard)
     }
 
     /// Applies a Fix answer or steer to `question` (the page on screen by default): a new version of
@@ -1077,7 +1127,7 @@ final class InterviewScreenModel {
     ///
     /// **Never a free draft**: no generation key is charged, the request is not counted locally, and
     /// the backend serves it only for Pro. A free user's tap opens the paywall and sends nothing.
-    func applyEdit(_ edit: NavigatorEdit, to question: InterviewQuestion? = nil, now: Date = Date()) {
+    func applyEdit(_ edit: NavigatorEdit, to question: InterviewQuestion? = nil, now: Date = Date(), wordFix: SpeechCorrection? = nil) {
         let available = edit.isFix ? navigator.showsFix : navigator.showsSteer
         guard available else { return }
         if navigator.isLocked { accessGate?.requestPaywall(.proFeature); return }
@@ -1112,7 +1162,7 @@ final class InterviewScreenModel {
 
         let requestID = UUID()
         generations[requestID] = Generation(questionID: question.id, answerID: nil, isRegeneration: true,
-                                            edit: EditRecord(previousAnswerID: question.selectedAnswerID))
+                                            edit: EditRecord(previousAnswerID: question.selectedAnswerID, wordFix: wordFix))
         requestByQuestion[question.id] = requestID
         pendingSnapshots[requestID] = snapshot
         generationFailure = nil
@@ -1120,9 +1170,10 @@ final class InterviewScreenModel {
         enqueue(requestID, trigger: .generate)
         onPersist?(.now)
         startNextQueuedRequestIfIdle()
-        if case .fix(.wrongDetail, _, _, let note?) = edit.kind, note != Self.checkDocumentsNote {
-            correctionTask = Task { [weak self] in await self?.learnCorrections(from: note, question: question) }
-        }
+        // One tap, one request (2026-12-17): a written note is no longer also sent to the corrections
+        // lookup. Two requests a few milliseconds apart tripped the backend's 800 ms burst gap, and the
+        // lookup's guesses rewrote every sound-alike word in every title. A misheard word is fixed by
+        // choosing it in the sheet (`fixMisheardWord`), and is learned only when its answer arrives.
     }
 
     // MARK: Misheard words (2026-12-15)
@@ -1130,26 +1181,10 @@ final class InterviewScreenModel {
     /// Fix answer's "Check my documents again": a fixed note, so it works with every backend.
     static let checkDocumentsNote = "Check my CV, notes and documents again and answer from the specific facts they hold about this question. Use only what is in them."
 
-    /// Words speech recognition got wrong in this session. Every question is rewritten with them, new
-    /// questions are corrected as they arrive, and later answers are told about them.
+    /// Words speech recognition got wrong in this session, each chosen by the user in the Fix sheet
+    /// (exact words only, never sound-alikes). Every question is rewritten with them, new questions are
+    /// corrected as they arrive, and later answers are told about them.
     private(set) var speechCorrections: [SpeechCorrection] = []
-    private var correctionTask: Task<Void, Never>?
-
-    /// Reads a "Misheard or wrong?" note for misheard words: the device's own reading at once, then
-    /// the backend's, which also finds the same mishearing in other forms across the session.
-    func learnCorrections(from note: String, question: InterviewQuestion) async {
-        let said = ([question.text] + questions.map(\.text) + transcript.map(\.text)).joined(separator: "\n")
-        learn(SpeechCorrection.fromNote(note, heardIn: said))
-        guard let client = navigatorClient else { return }
-        let recent = String(transcript.map(\.text).suffix(12).joined(separator: "\n").suffix(11_000))
-        let found = (try? await client.corrections(note: String(note.prefix(FixAnswerSheet.maxNoteLength)),
-                                                   question: String(question.text.prefix(1_000)),
-                                                   questions: questions.suffix(30).map { String($0.text.prefix(1_000)) },
-                                                   transcript: recent,
-                                                   interviewID: liveFeed?.coordinator.sessionID.uuidString ?? "")) ?? []
-        learn(found)
-    }
-
     /// Keeps new pairs and rewrites every question with them.
     func learn(_ found: [SpeechCorrection]) {
         let fresh = found.filter { pair in !speechCorrections.contains { $0.heard.caseInsensitiveCompare(pair.heard) == .orderedSame } }
@@ -1806,6 +1841,12 @@ final class InterviewScreenModel {
         let askedForInput = (answer.need ?? pendingNeeds[requestID]) != nil
         let usable = Self.hasVisibleText(blocks) && !askedForInput
         if let edit = generation.edit {
+            // A misheard word fixed from the sheet: the title and the session's corrections change now
+            // that its answer is here — together with it, never before it.
+            if let pair = edit.wordFix {
+                let title = modelTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                question.text = title.isEmpty ? SpeechCorrection.apply([pair], to: question.text) : title
+            }
             // A Pro edit: no free-draft accounting, not a "successful Generate" for the review prompt.
             if let previous = edit.previousAnswerID {
                 undoOffer = UndoOffer(questionID: generation.questionID, previousAnswerID: previous,
@@ -1820,6 +1861,7 @@ final class InterviewScreenModel {
         question.answers[answerIndex] = answer
         questions[index] = question
         streamedText[answerID] = nil
+        if let pair = generation.edit?.wordFix { learn([pair]) }
         // Fix answer opens ready (owner, 2026-12-14): its "Did they ask…?" candidates are fetched now,
         // in the background, so the sheet never shows a loading state when the answer is finished.
         prefetchAlternatives(for: question)
