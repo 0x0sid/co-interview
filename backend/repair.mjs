@@ -268,7 +268,7 @@ export const REPAIR_SCHEMA = {
 
 export const SESSION_KINDS = { "sales-call": "a sales call", interview: "a job interview", meeting: "a work meeting" };
 
-export function buildRepairMessages({ question, transcript, context, sessionKind, matched }) {
+export function buildRepairMessages({ question, transcript, context, sessionKind, matched, suspects = [] }) {
   const hints = matched.changes.length || matched.unsure.length
     ? [...matched.changes.map((c) => `- "${c.heard}" probably is "${c.fixed}"`), ...matched.unsure.map((c) => `- "${c.heard}" might be "${c.maybe}" (unsure)`)].join("\n")
     : "(none)";
@@ -278,11 +278,15 @@ export function buildRepairMessages({ question, transcript, context, sessionKind
     "Never change what the question asks. Never add facts, names or numbers that are not in the CONTEXT or TRANSCRIPT.",
     "If nothing looks misheard, return the question exactly as heard with changed=false.",
     "If you suspect a mishearing but cannot tell what was meant, keep the heard words and set unsure=true.",
+    "SUSPECT WORDS are words the speech recogniser itself was unsure of. Replace one only when it is implausible in this",
+    "conversation's topic, with the term it most likely was (in a Java interview \"where is the price system saved?\" is",
+    "\"where is the file system saved?\"). A suspect word that makes sense stays. Change nothing else in the question.",
     "Return only the repaired question, in the language it was asked.",
   ].join("\n");
   const user = [
     `HEARD QUESTION: ${question}`,
     `SOUND-ALIKE CANDIDATES (from an automatic matcher; use them only if they make sense):\n${hints}`,
+    `SUSPECT WORDS (low recognition confidence): ${suspects.length ? suspects.join(", ") : "(none)"}`,
     `TRANSCRIPT (last 60–90 seconds, oldest first):\n${transcript || "(none)"}`,
     `CONTEXT (the candidate's CV, the job description and notes):\n${context || "(none)"}`,
   ].join("\n\n");
@@ -293,13 +297,19 @@ export function buildRepairMessages({ question, transcript, context, sessionKind
  * Accepts the model's repair only if every word it added is already in the context, the transcript or
  * the heard question — the guarantee against invented facts. Otherwise the matcher's result stands.
  */
-export function acceptRepair(modelResult, { question, transcript, context, matched }) {
+export function acceptRepair(modelResult, { question, transcript, context, matched, suspects = [] }) {
   const fallback = { question: matched.question, changed: matched.changes.length > 0, unsure: matched.unsure.length > 0, source: "matcher" };
   const proposed = typeof modelResult?.question === "string" ? modelResult.question.replace(/\s+/g, " ").trim().slice(0, MAX_QUESTION_CHARS) : "";
   if (!proposed) return fallback;
   const known = new Set(tokenize(`${question} ${transcript} ${context}`).map((w) => w.toLowerCase()));
   const added = tokenize(proposed).filter((w) => !known.has(w.toLowerCase()));
-  if (added.length) return { ...fallback, rejected_words: added.slice(0, 5) };
+  // A word nobody said is allowed only in place of a suspect word (2026-12-17: "price" → "file"):
+  // at most two per suspect, and every heard word the repair removed must be a suspect.
+  const suspectSet = new Set(suspects.map((w) => w.toLowerCase()));
+  const kept = new Set(tokenize(proposed).map((w) => w.toLowerCase()));
+  const removed = tokenize(question).map((w) => w.toLowerCase()).filter((w) => !kept.has(w));
+  const replacesSuspects = suspectSet.size > 0 && removed.length > 0 && removed.every((w) => suspectSet.has(w)) && added.length <= 2 * removed.length;
+  if (added.length && !replacesSuspects) return { ...fallback, rejected_words: added.slice(0, 5) };
   // The model may refine what the matcher was unsure about, never undo what it was sure of: a model
   // repair that drops a sure fix ("Kubernetes") is refused and the matcher's question stands.
   const proposedNorm = ` ${norm(proposed)} `;
@@ -319,5 +329,9 @@ export function repairInput(body) {
   if (question.length > MAX_QUESTION_CHARS) fail(413, `question is longer than ${MAX_QUESTION_CHARS} characters`);
   if (transcript.length > MAX_TRANSCRIPT_CHARS) fail(413, `transcript is longer than ${MAX_TRANSCRIPT_CHARS} characters`);
   if (context.length > MAX_CONTEXT_CHARS) fail(413, `context is longer than ${MAX_CONTEXT_CHARS} characters`);
-  return { question, transcript, context, sessionKind: Object.hasOwn(SESSION_KINDS, body?.session_kind) ? body.session_kind : "interview" };
+  // Words the recogniser was unsure of (2026-12-17); bounded, and only words of the question.
+  const heard = new Set(tokenize(question).map((w) => w.toLowerCase()));
+  const suspects = (Array.isArray(body?.suspects) ? body.suspects : [])
+    .filter((w) => typeof w === "string").map((w) => w.trim().toLowerCase()).filter((w) => w && w.length <= 40 && heard.has(w)).slice(0, 5);
+  return { question, transcript, context, suspects, sessionKind: Object.hasOwn(SESSION_KINDS, body?.session_kind) ? body.session_kind : "interview" };
 }

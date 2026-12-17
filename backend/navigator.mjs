@@ -272,10 +272,18 @@ const MAX_ALTERNATIVE_WORDS = 25;
 
 export const ALTERNATIVES_SCHEMA = {
   type: "object",
-  properties: { questions: { type: "array", items: { type: "string" } } },
-  required: ["questions"],
+  properties: {
+    questions: { type: "array", items: { type: "string" } },
+    // 2026-12-17: words of the heard QUESTION that were likely misheard, each with what it may have been.
+    misheard: {
+      type: "array",
+      items: { type: "object", properties: { heard: { type: "string" }, maybe: { type: "array", items: { type: "string" } } }, required: ["heard", "maybe"], additionalProperties: false },
+    },
+  },
+  required: ["questions", "misheard"],
   additionalProperties: false,
 };
+export const MAX_MISHEARD = 3;
 
 /** Validates an alternatives request: the question as heard and the recent transcript. Throws 400 / 413. */
 export function alternativesInput(body) {
@@ -300,6 +308,9 @@ export function buildAlternativesMessages({ question, transcript, context }) {
     "never copy a line that makes no sense as it was transcribed. One short, complete question each, in the transcript's language, at most 20 words.",
     "Only questions the transcript supports; never invent a topic. Do not repeat the QUESTION itself.",
     "Each candidate is a different question, never two wordings of the same one. Fewer than 3 is fine.",
+    "Also list in \"misheard\" up to 3 words or short phrases of the QUESTION, exactly as written there, that were likely misheard",
+    "because they do not fit the conversation's topic, each with up to 3 things it most likely was (\"price system\" → \"file system\").",
+    "Leave \"misheard\" empty when every word fits.",
   ].join("\n");
   const user = `QUESTION (as heard): ${question || "(none)"}\n\nTRANSCRIPT (recent, oldest first):\n${transcript}\n\nCONTEXT (the user's notes, for spellings only):\n${context.slice(0, 4000) || "(none)"}`;
   return [{ role: "system", content: system }, { role: "user", content: user }];
@@ -327,7 +338,7 @@ export function finalizeAlternatives(result, { question, transcript, context }) 
     seen.add(key);
     questions.push(text);
   }
-  return { version: NAVIGATOR_VERSION, questions: distinctQuestions(questions).slice(0, MAX_ALTERNATIVES) };
+  return { version: NAVIGATOR_VERSION, questions: distinctQuestions(questions).slice(0, MAX_ALTERNATIVES), misheard: finalizeMisheard(result?.misheard, question) };
 }
 
 // "methods" and "method", "what's" and "what is": one question in different words (2026-12-16).
@@ -354,6 +365,31 @@ function distinctQuestions(questions) {
   return kept;
 }
 
+/**
+ * Misheard words of the heard question (2026-12-17): the heard form must be in the question (whole
+ * words, at most 3), each with up to 3 short suggestions different from it.
+ */
+export function finalizeMisheard(items, question) {
+  const heardText = ` ${normalize(question)} `;
+  const out = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const heard = str(item?.heard).replace(/\s+/g, " ").trim();
+    if (!heard || heard.split(" ").length > 3 || !heardText.includes(` ${normalize(heard)} `)) continue;
+    if (out.some((m) => normalize(m.heard) === normalize(heard))) continue;
+    const maybe = [];
+    for (const m of Array.isArray(item?.maybe) ? item.maybe : []) {
+      const text = str(m).replace(/\s+/g, " ").trim();
+      if (!text || text.length > 40 || text.split(" ").length > 4 || normalize(text) === normalize(heard) || maybe.some((x) => normalize(x) === normalize(text))) continue;
+      maybe.push(text);
+      if (maybe.length === 3) break;
+    }
+    if (!maybe.length) continue;
+    out.push({ heard, maybe });
+    if (out.length === MAX_MISHEARD) break;
+  }
+  return out;
+}
+
 /** Development fake (and the model-free fallback): the newest question-like lines that were said. */
 export function transcriptAlternatives({ question, transcript }) {
   const heard = normalize(question);
@@ -366,7 +402,7 @@ export function transcriptAlternatives({ question, transcript }) {
     out.push(line);
     if (out.length === MAX_ALTERNATIVES) break;
   }
-  return { version: NAVIGATOR_VERSION, questions: out };
+  return { version: NAVIGATOR_VERSION, questions: out, misheard: [] };
 }
 
 // ---------------------------------------------------------------------------------------------

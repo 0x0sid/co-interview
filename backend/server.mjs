@@ -1593,7 +1593,9 @@ async function handleRepair(request, response, caller) {
   // found nothing doubtful, whether or not it changed something — its answer is final and no model is
   // called. Only an unsure match goes to the model, with a 1 s limit; past that, or on any failure,
   // the matcher's answer stands. Repair never returns an error for a provider problem.
-  if (!matched.unsure.length) {
+  // ...or when the recogniser itself flagged a word of the question (2026-12-17): then the model is
+  // asked even with no CV, and judges the word by the conversation's topic.
+  if (!matched.unsure.length && !input.suspects.length) {
     response.meta.model_tier = "matcher";
     return reply(fromMatcher("matcher"));
   }
@@ -1676,8 +1678,8 @@ async function handleAlternatives(request, response, caller) {
   const { input } = parsed;
   trackCost(caller, response);
   const reply = (result, source) => {
-    response.meta.delivered = result.questions.length > 0;
-    response.meta.outcome = result.questions.length ? `done_${source}` : "done_empty";
+    response.meta.delivered = result.questions.length > 0 || result.misheard?.length > 0;
+    response.meta.outcome = response.meta.delivered ? `done_${source}` : "done_empty";
     send(response, 200, { ...result, source });
   };
   if (FAKE) { response.meta.modelCalled = true; return reply(transcriptAlternatives(input), "transcript"); }
@@ -1685,7 +1687,8 @@ async function handleAlternatives(request, response, caller) {
     messages: buildAlternativesMessages(input), schema: ALTERNATIVES_SCHEMA, schemaName: "alternatives", maxTokens: 300, timeoutMs: 6_000,
   }, (result) => {
     const fromModel = result ? finalizeAlternatives(result, input) : null;
-    return fromModel?.questions.length ? reply(fromModel, "model") : reply(transcriptAlternatives(input), "transcript");
+    // The model's misheard words are kept even when its questions fell back to the transcript's.
+    return fromModel?.questions.length ? reply(fromModel, "model") : reply({ ...transcriptAlternatives(input), misheard: fromModel?.misheard ?? [] }, "transcript");
   });
 }
 

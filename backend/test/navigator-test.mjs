@@ -21,8 +21,8 @@ import { capabilitiesFor, resolveTiers, tierSettingsFromEnv } from "../tiers.mjs
 import { acceptsImages, openRouterModel, routeCapability } from "../capabilities.mjs";
 import { providerRouting } from "../config.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, shortHash, utcDay } from "../limits.mjs";
-import { acceptRepair, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
-import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, correctionsInput, finalizeCorrections, noteCorrections, detailNoteInstruction, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
+import { acceptRepair, buildRepairMessages, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
+import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, correctionsInput, finalizeCorrections, finalizeMisheard, noteCorrections, detailNoteInstruction, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
 import { AccessControl, AccessStore, accessLimitsFromEnv } from "../access.mjs";
 
 let failures = 0;
@@ -342,6 +342,27 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
       status(() => correctionsInput({})) === 400 && status(() => correctionsInput({ note: "x".repeat(401) })) === 413);
     check("the fix note covers a misheard word in the question as well as a wrong detail",
       /misheard/.test(detailNoteInstruction("engineering, not injury")) && /question that was really asked/.test(detailNoteInstruction("x")));
+  }
+  {
+    // 2026-12-17, from the phone: "price system" for "file system", no CV.
+    const heard = "Uh, what's the difference between POS and POC and, um, in Java, where is the price system saved?";
+    const transcript = "MacBook, OS? Yes. Uh, what else you can say about it?\n" + heard;
+    const noCV = matchRepairs(heard, "");
+    check("repair (phone transcript): the CV matcher alone has no suspect without a CV", noCV.unsure.length === 0 && noCV.changes.length === 0);
+    const input = repairInput({ question: heard, transcript, context: "", suspects: ["price", "kubernetes", 7] });
+    check("repair input: suspects are kept only when they are words of the question", input.suspects.join() === "price");
+    check("repair prompt: names the suspect words and the topic rule", /SUSPECT WORDS \(low recognition confidence\): price/.test(buildRepairMessages({ ...input, matched: noCV })[1].content)
+      && /implausible in this/.test(buildRepairMessages({ ...input, matched: noCV })[0].content));
+    const fixed = heard.replace("price system", "file system");
+    const ok = acceptRepair({ question: fixed, changed: true, unsure: false }, { ...input, matched: noCV });
+    check("repair: \"price\" → \"file\" is accepted because \"price\" was a suspect", ok.changed && ok.question === fixed && ok.source === "model");
+    const noSuspect = acceptRepair({ question: fixed, changed: true, unsure: false }, { ...input, suspects: [], matched: noCV });
+    check("repair: the same change without a suspect is refused (no new words)", !noSuspect.changed && noSuspect.rejected_words?.includes("file"));
+    const tooMuch = acceptRepair({ question: "Uh, what's the difference between file system and file system and, um, in Java, where is the file system saved?", changed: true, unsure: false }, { ...input, matched: noCV });
+    check("repair: replacing POS and POC as well is refused (only suspect words may change)", !tooMuch.changed && tooMuch.question === heard);
+    const m = finalizeMisheard([{ heard: "price system", maybe: ["file system", "File system", "price system", "pricing system"] }, { heard: "kubernetes", maybe: ["k8s"] }, { heard: "POS", maybe: [] }], heard);
+    check("Did they ask…? misheard words: heard form must be in the question, suggestions distinct and new, empty ones dropped",
+      m.length === 1 && m[0].heard === "price system" && m[0].maybe.join("|") === "file system|pricing system");
   }
   check("steer: where it's going and shorter use the server's instructions",
     applySteer({ ...page, steer: { direction: "where_going" } }).requestedAction === STEER_DIRECTIONS.where_going
