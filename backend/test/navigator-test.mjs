@@ -22,7 +22,7 @@ import { acceptsImages, openRouterModel, routeCapability } from "../capabilities
 import { providerRouting } from "../config.mjs";
 import { LIMIT_MESSAGES, ProLimits, SpendTracker, limitRefusal, limitSettingsFromEnv, shortHash, utcDay } from "../limits.mjs";
 import { acceptRepair, buildRepairMessages, extractTerms, matchRepairs, repairInput } from "../repair.mjs";
-import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, correctionsInput, finalizeCorrections, finalizeMisheard, noteCorrections, detailNoteInstruction, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
+import { FIX_DETAILS, FIX_MODES, STEER_DIRECTIONS, alternativesInput, correctionsInput, finalizeCorrections, finalizeMisheard, noteCorrections, detailNoteInstruction, applyFix, applySteer, askNextInput, buildAskNextMessages, checkAnswerSizes, finalizeAlternatives, finalizeAskNext, readsAsAQuestion, buildAlternativesMessages, searchInput, transcriptAlternatives, trimAnswerSizes } from "../navigator.mjs";
 import { AccessControl, AccessStore, accessLimitsFromEnv } from "../access.mjs";
 
 let failures = 0;
@@ -162,19 +162,25 @@ console.log("caps: per interview, ceiling, sub-limits, burst, rollover");
     body.error === "limit_reached" && body.reason === "interview_cap" && body.message === LIMIT_MESSAGES.interview_cap && body.retry_after_ms === 1234);
   check("no message promises a number or says 'unlimited'", Object.values(LIMIT_MESSAGES).every((m) => !/\d|unlimited/i.test(m)));
   {
-    // 2026-12-14: "Did they ask…?" (alternatives).
-    const alt = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), perInterviewDailyCap: 2, dailyCeiling: 4, burstPerMinute: 1e9, minGapMs: 0 }, { now: () => clock });
+    // 2026-12-14: "Did they ask…?" (alternatives). 2026-12-17 (owner): a background lookup with its own
+    // daily cap and per-minute window, so it never eats the 500/day ceiling or trips a tap's burst gap.
+    const alt = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), perInterviewDailyCap: 2, dailyCeiling: 4, lookupsPerDay: 3, lookupsPerMinute: 1e9, burstPerMinute: 1e9, minGapMs: 0 }, { now: () => clock });
     const u = "install-alt";
     alt.take(u, "j", "generate"); alt.take(u, "j", "generate");
-    check("alternatives: allowed past the per-interview allowance (it is not counted there)",
-      Boolean(alt.take(u, "j", "alternatives").ticket) && alt.usage(u, "j").interviewActions === 2 && alt.usage(u, "j").dailyActions === 3);
-    alt.take(u, "j", "alternatives");
-    check("alternatives: refused at the daily ceiling (it counts toward it)", alt.take(u, "k", "alternatives").refused === "daily_ceiling");
-    const altBurst = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), minGapMs: 500 }, { now: () => clock });
-    check("alternatives: under the burst limit", Boolean(altBurst.take(u, "j", "alternatives").ticket) && altBurst.take(u, "j", "alternatives").refused === "burst");
-    const relAt = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), burstPerMinute: 1e9, minGapMs: 0 }, { now: () => clock });
+    check("lookups: allowed past the per-interview allowance, and the Pro ceiling does not move",
+      Boolean(alt.take(u, "j", "alternatives").ticket) && alt.usage(u, "j").interviewActions === 2 && alt.usage(u, "j").dailyActions === 2 && alt.lookupsToday(u) === 1);
+    alt.take(u, "j", "alternatives"); alt.take(u, "k", "alternatives");
+    check("lookups: refused at their own daily cap", alt.take(u, "k", "alternatives").refused === "daily_ceiling" && alt.lookupsToday(u) === 3);
+    check("lookups: the Pro ceiling is untouched by them (a tap still works)", Boolean(alt.take(u, "k", "generate").ticket));
+    check("lookups: defaults 300 a day, 20 a minute", limitSettingsFromEnv({}).lookupsPerDay === 300 && limitSettingsFromEnv({}).lookupsPerMinute === 20);
+    const gap = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), minGapMs: 800 }, { now: () => clock });
+    check("lookups: a prefetch never trips the burst gap of a Fix tapped right after it",
+      Boolean(gap.take(u, "j", "alternatives").ticket) && Boolean(gap.take(u, "j", "fix").ticket));
+    const perMinute = new ProLimits(new DatabaseSync(":memory:"), { ...limitSettingsFromEnv({}), lookupsPerMinute: 1 }, { now: () => clock });
+    check("lookups: their own per-minute limit", Boolean(perMinute.take(u, "j", "alternatives").ticket) && perMinute.take(u, "j", "alternatives").refused === "burst");
+    const relAt = new ProLimits(new DatabaseSync(":memory:"), limitSettingsFromEnv({}), { now: () => clock });
     relAt.release(relAt.take(u, "j", "alternatives").ticket);
-    check("alternatives: given back when it produced nothing", relAt.usage(u, "j").dailyActions === 0 && relAt.usage(u, "j").interviewActions === 0);
+    check("lookups: given back when they produced nothing", relAt.lookupsToday(u) === 0 && relAt.usage(u, "j").dailyActions === 0);
   }
   check("the interview key is bounded and defaults to one shared bucket", ProLimits.interviewKey("") === "none" && ProLimits.interviewKey("x".repeat(200)).length === 80);
 }
@@ -363,6 +369,29 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
     const m = finalizeMisheard([{ heard: "price system", maybe: ["file system", "File system", "price system", "pricing system"] }, { heard: "kubernetes", maybe: ["k8s"] }, { heard: "POS", maybe: [] }], heard);
     check("Did they ask…? misheard words: heard form must be in the question, suggestions distinct and new, empty ones dropped",
       m.length === 1 && m[0].heard === "price system" && m[0].maybe.join("|") === "file system|pricing system");
+  }
+  {
+    // 2026-12-17, round 3, from the phone: one question split in two, fillers marked, a nonsense candidate.
+    const heard = "Uh, could you tell me uh, the difference in JavaScript? for making uh, a while?";
+    const m = finalizeMisheard([{ heard: "uh,", maybe: ["a"] }, { heard: "a", maybe: ["the"] }, { heard: "making", maybe: ["for loop"] }, { heard: "uh", maybe: ["for"] }], heard);
+    check("misheard words (JavaScript transcript): fillers and small words are never listed; content words keep their rank",
+      m.map((w) => w.heard).join("|") === "making");
+    check("Did they ask…? (JavaScript transcript): listing the transcribed words as the things compared is dropped",
+      !readsAsAQuestion("Could you tell me the difference between for, making, and while in JavaScript?")
+        && readsAsAQuestion("Could you tell me the difference between a for loop and a while loop in JavaScript?")
+        && readsAsAQuestion("What is the difference between for and while loops?")
+        && readsAsAQuestion("What's the difference between caching, batching and sharding?"));
+    const alts = finalizeAlternatives({ questions: ["Could you tell me the difference between for, making, and while in JavaScript?",
+      "What is the difference between a for loop and a while loop in JavaScript?"], misheard: [] },
+      { question: heard, transcript: heard, context: "" });
+    check("Did they ask…? (JavaScript transcript): only the sensible candidate is offered",
+      alts.questions.length === 1 && /for loop and a while loop/.test(alts.questions[0]));
+    const prompt = buildAlternativesMessages(alternativesInput({ question: heard, transcript: heard, context: "" }))[0].content;
+    check("Did they ask…? prompt: sensible questions only, fillers never misheard, least plausible first",
+      /sensible question/.test(prompt) && /Never list fillers/.test(prompt) && /least plausible first/.test(prompt));
+    const phone = "Uh, what's the difference between POS and POC and, um, in Java, where is the price system saved?";
+    check("misheard words (price system transcript): still found after the filler rule",
+      finalizeMisheard([{ heard: "price system", maybe: ["file system"] }, { heard: "um,", maybe: ["in"] }], phone).map((w) => w.heard).join() === "price system");
   }
   check("steer: where it's going and shorter use the server's instructions",
     applySteer({ ...page, steer: { direction: "where_going" } }).requestedAction === STEER_DIRECTIONS.where_going

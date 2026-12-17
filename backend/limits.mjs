@@ -35,6 +35,10 @@ export function limitSettingsFromEnv(env = process.env) {
     fixPerInterviewDailyCap: Math.floor(number("PRO_FIX_PER_INTERVIEW_DAILY_CAP", 20)),
     askNextMinGapMs: number("ASK_NEXT_MIN_GAP_MS", 20_000),
     burstPerMinute: Math.floor(number("PRO_BURST_PER_MINUTE", 12)),
+    // Background lookups (Did they ask…? and misheard words, 2026-12-17): their own daily cap and
+    // per-minute limit, never the Pro ceiling or the burst gap a user's tap must clear.
+    lookupsPerDay: Math.floor(number("PRO_LOOKUPS_PER_DAY", 300)),
+    lookupsPerMinute: Math.floor(number("PRO_LOOKUPS_PER_MINUTE", 20)),
     minGapMs: number("PRO_MIN_GAP_MS", 800),
     budgetHardUSD: hard,
     budgetSoftUSD: hard === null ? null : number("DAILY_BUDGET_SOFT", hard * 0.8),
@@ -72,6 +76,7 @@ export class ProLimits {
     this.now = now;
     this.recent = new Map();     // installation → timestamps of actions in the last minute
     this.askNextAt = new Map();  // installation|interview → last Ask Next time
+    this.lookupRecent = new Map(); // installation → background lookups in the last minute
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS pro_interview_usage (
         installation_id TEXT NOT NULL,
@@ -80,6 +85,12 @@ export class ProLimits {
         actions INTEGER NOT NULL DEFAULT 0,
         fixes INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (installation_id, interview_key, day)
+      );
+      CREATE TABLE IF NOT EXISTS pro_lookup_usage (
+        installation_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        lookups INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (installation_id, day)
       );
       CREATE TABLE IF NOT EXISTS pro_daily_usage (
         installation_id TEXT NOT NULL,
@@ -113,6 +124,7 @@ export class ProLimits {
   take(installationID, interviewKey, kind) {
     const at = this.now();
     const s = this.settings;
+    if (kind === "alternatives") return this.takeLookup(installationID, interviewKey, at);
     // Burst: per installation, in memory.
     const recent = (this.recent.get(installationID) ?? []).filter((t) => at - t < MINUTE);
     const last = recent.at(-1);
@@ -160,9 +172,40 @@ export class ProLimits {
     return { ticket: { installationID, interviewKey, day, kind } };
   }
 
+  /**
+   * A background lookup (2026-12-17, owner: "so it doesn't eat the 500/day ceiling"): its own per-minute
+   * window and daily cap, separate from the Pro actions a user's tap takes. It never moves the burst gap,
+   * so a Fix tapped right after a prefetch is not refused.
+   */
+  takeLookup(installationID, interviewKey, at) {
+    const s = this.settings;
+    const recent = (this.lookupRecent.get(installationID) ?? []).filter((t) => at - t < MINUTE);
+    if (recent.length >= s.lookupsPerMinute) return { refused: "burst", retryAfterMs: MINUTE - (at - recent[0]) };
+    const day = utcDay(at);
+    const used = this.db.prepare("SELECT lookups FROM pro_lookup_usage WHERE installation_id = ? AND day = ?").get(installationID, day)?.lookups ?? 0;
+    if (used >= s.lookupsPerDay) return { refused: "daily_ceiling", retryAfterMs: nextUtcMidnight(at) - at };
+    this.db.prepare(
+      `INSERT INTO pro_lookup_usage (installation_id, day, lookups) VALUES (?, ?, 1)
+       ON CONFLICT(installation_id, day) DO UPDATE SET lookups = lookups + 1`
+    ).run(installationID, day);
+    recent.push(at);
+    this.lookupRecent.set(installationID, recent);
+    if (this.lookupRecent.size > 50_000) this.lookupRecent.clear();
+    return { ticket: { installationID, interviewKey, day, kind: "alternatives" } };
+  }
+
+  /** Lookups used today (tests and diagnostics). */
+  lookupsToday(installationID) {
+    return this.db.prepare("SELECT lookups FROM pro_lookup_usage WHERE installation_id = ? AND day = ?").get(installationID, utcDay(this.now()))?.lookups ?? 0;
+  }
+
   /** Gives back an action that produced nothing. The burst window keeps it: speed is still speed. */
   release(ticket) {
     if (!ticket) return;
+    if (ticket.kind === "alternatives") {
+      this.db.prepare("UPDATE pro_lookup_usage SET lookups = MAX(lookups - 1, 0) WHERE installation_id = ? AND day = ?").run(ticket.installationID, ticket.day);
+      return;
+    }
     const fix = ticket.kind === "fix" ? 1 : 0;
     if (ticket.kind !== "alternatives") this.db.prepare(
       "UPDATE pro_interview_usage SET actions = MAX(actions - 1, 0), fixes = MAX(fixes - ?, 0) WHERE installation_id = ? AND interview_key = ? AND day = ?"

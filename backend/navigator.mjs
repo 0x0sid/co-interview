@@ -306,16 +306,20 @@ export function buildAlternativesMessages({ question, transcript, context }) {
     "in a Java interview \"what's the mother of an abstract class?\" means \"What are the methods of an abstract class?\".",
     "Each candidate must make sense as a question in this conversation, written with the words that were really meant —",
     "never copy a line that makes no sense as it was transcribed. One short, complete question each, in the transcript's language, at most 20 words.",
+    "Every candidate must read as a sensible question a person would really ask. Never list the transcribed words as if they were",
+    "the things compared (\"the difference between for, making, and while\" is wrong; \"the difference between a for loop and a while loop\" is right).",
     "Only questions the transcript supports; never invent a topic. Do not repeat the QUESTION itself.",
     "Each candidate is a different question, never two wordings of the same one. Fewer than 3 is fine.",
-    "Also list in \"misheard\" up to 3 words or short phrases of the QUESTION, exactly as written there, that were likely misheard",
-    "because they do not fit the conversation's topic, each with up to 3 things it most likely was (\"price system\" → \"file system\").",
+    "Also list in \"misheard\" up to 3 content words or short phrases of the QUESTION, exactly as written there, that were likely",
+    "misheard because they do not fit the conversation's topic, the least plausible first, each with up to 3 things it most likely",
+    "was (\"price system\" → \"file system\", \"making\" → \"for loop\"). Never list fillers or small words (uh, um, a, the, of).",
     "Leave \"misheard\" empty when every word fits.",
   ].join("\n");
   const user = `QUESTION (as heard): ${question || "(none)"}\n\nTRANSCRIPT (recent, oldest first):\n${transcript}\n\nCONTEXT (the user's notes, for spellings only):\n${context.slice(0, 4000) || "(none)"}`;
   return [{ role: "system", content: system }, { role: "user", content: user }];
 }
 
+const FILLERS = new Set("uh um er ah eh hmm mm like so well yeah okay ok".split(" "));
 const STOP = new Set("the a an and or but of to in on at for with about is are was were be do does did you your i me my we our it this that what how why when where who which can could would should will say said mean".split(" "));
 const contentWords = (text) => normalize(text).split(" ").filter((w) => w.length > 2 && !STOP.has(w));
 
@@ -330,7 +334,9 @@ export function finalizeAlternatives(result, { question, transcript, context }) 
     if (!text || text.split(" ").length > MAX_ALTERNATIVE_WORDS) continue;
     const key = normalize(text);
     if (!key || key === heard || seen.has(key)) continue;
-    const words = contentWords(text);
+    if (!readsAsAQuestion(text)) continue;
+    // Distinct words (2026-12-17: "a for loop and a while loop" counted "loop" twice as unheard).
+    const words = [...new Set(contentWords(text))];
     // Off the transcript: most words must have been said (or be in the notes). One corrected
     // word is allowed (2026-12-16: "mother" → "method" adds a word nobody was heard saying).
     const unknown = words.filter((w) => !known.has(w)).length;
@@ -339,6 +345,21 @@ export function finalizeAlternatives(result, { question, transcript, context }) 
     questions.push(text);
   }
   return { version: NAVIGATOR_VERSION, questions: distinctQuestions(questions).slice(0, MAX_ALTERNATIVES), misheard: finalizeMisheard(result?.misheard, question) };
+}
+
+/**
+ * Whether a candidate reads as something a person would ask (owner, 2026-12-17: "Could you tell me the
+ * difference between for, making, and while in JavaScript?" makes no sense). Refused: transcribed
+ * words listed as the things compared: three or more bare words, one a small word ("for", "in", "a").
+ */
+export function readsAsAQuestion(text) {
+  const list = /\b(?:between|of|among)\s+([^?.;:]+?)(?:\s+(?:in|for|when|with|on)\b[^?]*)?\?*$/i.exec(text.trim());
+  if (!list) return true;
+  const items = list[1].split(/\s*,\s*|\s+(?:and|or|vs\.?|versus)\s+/i).map((s) => s.trim().replace(/^(?:and|or)\s+/i, "")).filter(Boolean);
+  // Three or more bare words, one of them small: a transcript fragment, not things being compared.
+  // ("the difference between for and while loops" and "between for and while" stay.)
+  if (items.length < 3 || items.some((item) => item.includes(" "))) return true;
+  return !items.some((item) => STOP.has(item.toLowerCase()) || item.length <= 2);
 }
 
 // "methods" and "method", "what's" and "what is": one question in different words (2026-12-16).
@@ -375,6 +396,8 @@ export function finalizeMisheard(items, question) {
   for (const item of Array.isArray(items) ? items : []) {
     const heard = str(item?.heard).replace(/\s+/g, " ").trim();
     if (!heard || heard.split(" ").length > 3 || !heardText.includes(` ${normalize(heard)} `)) continue;
+    // Never a filler or a small common word (owner, 2026-12-17: "uh," and "a" were marked).
+    if (!contentWords(heard).length || normalize(heard).split(" ").every((w) => FILLERS.has(w))) continue;
     if (out.some((m) => normalize(m.heard) === normalize(heard))) continue;
     const maybe = [];
     for (const m of Array.isArray(item?.maybe) ? item.maybe : []) {

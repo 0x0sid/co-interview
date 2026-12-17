@@ -743,6 +743,10 @@ INTERPRETING SPEECH-TO-TEXT MISTAKES
   class?" ("mother" is how "method" sounds), and "the most of abstract class" is "the methods of an
   abstract class". Never explain the misheard words as if they were meant ("the mother of a class is
   its parent"). Name the reading in one short clause only when it is not obvious.
+- **A "difference" question compares two things.** When only one is clearly named, the other is in
+  the nearby words, often a keyword that looks like an ordinary word: "the difference in JavaScript for
+  making a while" is the difference between a **for** loop and a **while** loop. Answer both; never drop
+  one side (owner, 2026-12-17).
 - Correcting a mis-transcription never licenses changing a supplied fact. The rules above still hold.
 
 
@@ -1511,7 +1515,7 @@ const navigatorConfig = () => tiers.pro ?? tiers.proFree;
  * One structured (JSON-schema) call, on the smarter model with one attempt on the free model if it
  * fails. Adds the reported cost to the response's cost. Returns the provider outcome.
  */
-async function structuredCall(response, { messages, schema, schemaName, maxTokens, signal }) {
+async function structuredCall(response, { messages, schema, schemaName, maxTokens, signal, config: chosen }) {
   const meta = (response.meta ??= {});
   meta.modelCalled = true;
   const attempt = async (config) => {
@@ -1523,7 +1527,8 @@ async function structuredCall(response, { messages, schema, schemaName, maxToken
     if (Number.isFinite(cost)) meta.costUSD = (meta.costUSD ?? 0) + cost;
     return outcome;
   };
-  const first = navigatorConfig();
+  // `config`: a caller may name the model tier (2026-12-17: background lookups use the free model).
+  const first = chosen ?? navigatorConfig();
   let outcome = await attempt(first);
   if (!outcome.ok && first !== tiers.proFree && !signal.aborted) {
     meta.model_tier = "smart_fallback";
@@ -1684,7 +1689,8 @@ async function handleAlternatives(request, response, caller) {
   };
   if (FAKE) { response.meta.modelCalled = true; return reply(transcriptAlternatives(input), "transcript"); }
   return runStructured(request, response, {
-    messages: buildAlternativesMessages(input), schema: ALTERNATIVES_SCHEMA, schemaName: "alternatives", maxTokens: 300, timeoutMs: 6_000,
+    // The free model (2026-12-17): a background lookup, kept off the Pro model's cost.
+    messages: buildAlternativesMessages(input), schema: ALTERNATIVES_SCHEMA, schemaName: "alternatives", maxTokens: 400, timeoutMs: 6_000, config: tiers.proFree ?? undefined,
   }, (result) => {
     const fromModel = result ? finalizeAlternatives(result, input) : null;
     // The model's misheard words are kept even when its questions fell back to the transcript's.
