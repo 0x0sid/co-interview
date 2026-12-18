@@ -516,6 +516,7 @@
 				NEVERBLANK_TERMS_URL = "https://www.neverblank.io/terms";
 				PRODUCT_BUNDLE_IDENTIFIER = io.neverblank.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -551,6 +552,7 @@
 				NEVERBLANK_TERMS_URL = "https://www.neverblank.io/terms";
 				PRODUCT_BUNDLE_IDENTIFIER = io.neverblank.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
