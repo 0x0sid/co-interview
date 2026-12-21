@@ -102,6 +102,9 @@ struct AnswerRequest: Sendable, Encodable {
     var actionParentQuestion: String?
     var actionParentAnswer: String?
     var actionParentAnswerVersion: Int?
+    /// "interview", "sales-call" or "meeting" (2026-12-21, owner: a sales call got Java answers). The
+    /// backend adds that kind's guidance; nil keeps the interview rules (older behaviour).
+    var sessionKind: String?
     /// An accepted decision about the new speech, attached only when the backend said this session
     /// may apply it. Omitted otherwise — the request is then exactly what it is with decisions off.
     var interpretation: RequestInterpretation?

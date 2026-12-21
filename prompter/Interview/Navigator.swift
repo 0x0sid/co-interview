@@ -202,6 +202,9 @@ protocol NavigatorClient: Sendable {
     /// The same request with its misheard words (2026-12-17): words of the heard question that do not
     /// fit the conversation, each with up to three things it may have been.
     func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives
+    /// With the session kind (2026-12-21): candidates and suggestions fit a sales call or a meeting,
+    /// not only an interview.
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String, sessionKind: String) async throws -> QuestionAlternatives
 }
 
 extension NavigatorClient {
@@ -211,6 +214,9 @@ extension NavigatorClient {
     func alternatives(question: String, transcript: String, context: String, interviewID: String) async throws -> [String] { [] }
     func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives {
         QuestionAlternatives(questions: try await alternatives(question: question, transcript: transcript, context: context, interviewID: interviewID), misheard: nil)
+    }
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String, sessionKind: String) async throws -> QuestionAlternatives {
+        try await alternativesWithMisheard(question: question, transcript: transcript, context: context, interviewID: interviewID)
     }
 }
 
@@ -277,9 +283,13 @@ struct BackendNavigatorClient: NavigatorClient {
     }
 
     func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String) async throws -> QuestionAlternatives {
-        try await post("v1/navigator/alternatives", [
-            "question": question, "transcript": transcript, "context": context, "interview_id": interviewID,
-        ], timeout: 8)
+        try await alternativesWithMisheard(question: question, transcript: transcript, context: context, interviewID: interviewID, sessionKind: "")
+    }
+
+    func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String, sessionKind: String) async throws -> QuestionAlternatives {
+        var body: [String: Any] = ["question": question, "transcript": transcript, "context": context, "interview_id": interviewID]
+        if !sessionKind.isEmpty { body["session_kind"] = sessionKind }
+        return try await post("v1/navigator/alternatives", body, timeout: 8)
     }
 
     private func post<T: Decodable>(_ path: String, _ body: [String: Any], timeout: TimeInterval) async throws -> T {

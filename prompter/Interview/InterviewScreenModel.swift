@@ -1151,7 +1151,8 @@ final class InterviewScreenModel {
         let interviewID = liveFeed?.coordinator.sessionID.uuidString ?? ""
         let heard = heardQuestion(for: question).trimmingCharacters(in: .whitespacesAndNewlines)
         let found = (try? await client.alternativesWithMisheard(question: String(heard.prefix(1_000)), transcript: recent,
-                                                                 context: ownContext, interviewID: interviewID)) ?? QuestionAlternatives(questions: [])
+                                                                 context: ownContext, interviewID: interviewID,
+                                                                 sessionKind: sessionKindForNavigator)) ?? QuestionAlternatives(questions: [])
         let questions = Array(found.questions.filter { $0.caseInsensitiveCompare(heard) != .orderedSame && $0.caseInsensitiveCompare(question.text) != .orderedSame }.prefix(3))
         return QuestionAlternatives(questions: questions, misheard: found.misheard)
     }

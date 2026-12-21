@@ -219,7 +219,7 @@ final class CopilotSessionCoordinator {
     /// Asked at each Generate and at listening start: whether Pro "Hears it right" is live for this
     /// user (Pro and the backend's `question_repair` capability). Off unless the screen says so.
     var hearsItRight: @MainActor () -> Bool = { false }
-    /// "interview", "sales-call" or "meeting", for repair's prompt.
+    /// "interview", "sales-call" or "meeting", for repair's prompt and (2026-12-21) every answer.
     var sessionKindForRepair = "interview"
 
     /// Words the recogniser was unsure of in the last stretch of speech (`RecognitionConfidence`).
@@ -797,6 +797,7 @@ final class CopilotSessionCoordinator {
             captureProviderMessages: diagnosticsCorrelation?.captureProviderMessages ?? false
         )
 
+        request.sessionKind = sessionKindForRepair
         request.generationKey = discussion?.generationKey ?? UUID().uuidString
         request.answerLanguage = project.language.identifier
         request.interviewID = sessionID.uuidString

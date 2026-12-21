@@ -528,6 +528,58 @@ struct MisheardCorrectionTests {
         #expect(FixAnswerSheet.intent(of: "POS not POS", heardQuestion: Self.heard) == .note("POS not POS"))
     }
 
+    // 2026-12-21, from the phone: a sales call; "chatbox" typed alone changed nothing.
+    nonisolated static let salesHeard = "Could you tell me what's different between an agent and a cellpot?"
+
+    @Test
+    func aWordTypedAloneReplacesTheFlaggedWord() throws {
+        let tokens = InterviewScreenModel.words(of: Self.salesHeard)
+        let flagged = try #require(FixAnswerSheet.markedRanges(tokens: tokens, misheard: [MisheardWord(heard: "cellpot", maybe: ["chatbot"])], lowConfidence: []).first)
+        #expect(tokens[flagged] == ["cellpot?"])
+        #expect(FixAnswerSheet.intent(of: "chatbox", heardQuestion: Self.salesHeard, flagged: flagged) == .replace(words: flagged, with: "chatbox"))
+        #expect(FixAnswerSheet.intent(of: "chat bot", heardQuestion: Self.salesHeard, flagged: flagged) == .replace(words: flagged, with: "chat bot"))
+        #expect(InterviewScreenModel.replacing(flagged, of: Self.salesHeard, with: "chatbot") == "Could you tell me what's different between an agent and a chatbot?",
+                "the question mark stays")
+        // Still notes: a short note, a sentence, the same word, or nothing flagged.
+        #expect(FixAnswerSheet.intent(of: "too long", heardQuestion: Self.salesHeard, flagged: flagged) == .note("too long"))
+        #expect(FixAnswerSheet.intent(of: "Focus on pricing for small teams", heardQuestion: Self.salesHeard, flagged: flagged) == .note("Focus on pricing for small teams"))
+        #expect(FixAnswerSheet.intent(of: "cellpot", heardQuestion: Self.salesHeard, flagged: flagged) == .note("cellpot"))
+        #expect(FixAnswerSheet.intent(of: "chatbox", heardQuestion: Self.salesHeard, flagged: nil) == .note("chatbox"))
+        // The explicit forms keep working.
+        #expect(FixAnswerSheet.intent(of: "chatbot not cellpot", heardQuestion: Self.salesHeard, flagged: flagged) == .replace(words: flagged, with: "chatbot"))
+    }
+
+    final class KindClient: NavigatorClient, @unchecked Sendable {
+        var kinds: [String] = []
+        func repair(question: String, transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> QuestionRepair { throw NavigatorError.unavailable }
+        func askNext(transcript: String, context: String, sessionKind: String, interviewID: String) async throws -> AskNextSuggestion { throw NavigatorError.unavailable }
+        func alternativesWithMisheard(question: String, transcript: String, context: String, interviewID: String, sessionKind: String) async throws -> QuestionAlternatives {
+            kinds.append(sessionKind); return QuestionAlternatives(questions: ["Could you tell me what's different between an agent and a chatbot?"], misheard: nil)
+        }
+    }
+
+    @Test
+    func didTheyAskIsToldItIsASalesCall() async throws {
+        let (model, _, _, gate) = proPage(); _ = gate
+        let client = KindClient()
+        model.navigatorClientOverride = client
+        model.sessionKindForNavigator = "sales-call"
+        let page = try #require(model.currentQuestion)
+        _ = await model.questionAlternatives(for: page)
+        #expect(client.kinds.last == "sales-call")
+    }
+
+    @Test
+    func theSessionKindTravelsWithAnswersAndDidTheyAsk() throws {
+        var request = AnswerRequest(question: "q", projectInstructions: "", recentConversation: [], newInput: [], passages: [],
+                                    language: "en", targetWordRange: [40, 80], projectID: "p")
+        let none = try #require(String(data: JSONEncoder().encode(request), encoding: .utf8))
+        #expect(!none.contains("sessionKind"), "older behaviour when unset")
+        request.sessionKind = "sales-call"
+        let sales = try #require(String(data: JSONEncoder().encode(request), encoding: .utf8))
+        #expect(sales.contains("\"sessionKind\":\"sales-call\""))
+    }
+
     @Test
     func javaScriptsNotJavaScriptReplacesOnlyThatWordInOneRequest() throws {
         let (model, feed, client, gate) = proPage(); _ = gate

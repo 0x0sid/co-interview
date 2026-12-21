@@ -1,8 +1,13 @@
 import Foundation
 
-/// What kind of conversation a new Live session is, chosen on Home before starting. It is a label
-/// only: it names the session in the interview header ("Live interview", "Live sales call", "Live
-/// meeting") and changes nothing about listening or answers. Interview is the default.
+/// What kind of conversation a new Live session is, chosen on Home before starting. It names the
+/// session in the interview header ("Live interview", "Live sales call", "Live meeting").
+///
+/// Until 2026-12-21 it was a label only. Now (owner: "a sales call got Java answers") every answer
+/// and "Did they ask…?" carry it, and the backend adds that kind's guidance: interview (technical
+/// precision, STAR for behavioural questions), sales call (the user is the seller: answer, handle the
+/// objection, propose the next step), meeting (outcome first, adapted to a manager, peer or report).
+/// Listening is unchanged. Interview is the default.
 enum SessionKind: String, CaseIterable, Identifiable, Sendable {
     case salesCall = "sales-call"
     case interview

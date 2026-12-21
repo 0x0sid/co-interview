@@ -191,7 +191,7 @@ struct FixAnswerSheet: View {
     private var fixArea: some View {
         let chips = Self.proposals(tokens: tokens, misheard: misheardWords, selection: nil)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Misheard word? Write “right word not heard word”, or tap a suggestion. Anything else is a note.")
+            Text(hint)
                 .font(InterviewTheme.Font.ui(12, relativeTo: .caption1))
                 .foregroundStyle(InterviewTheme.Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -218,7 +218,7 @@ struct FixAnswerSheet: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("e.g. Java scripts not JavaScript", text: $text, axis: .vertical)
+                TextField(flaggedText.map { "What “\($0)” really was, or what is wrong" } ?? "e.g. chatbot not cellpot", text: $text, axis: .vertical)
                     .font(InterviewTheme.Font.ui(15, relativeTo: .body))
                     .lineLimit(1...6)
                     .focused($focused)
@@ -237,16 +237,40 @@ struct FixAnswerSheet: View {
         }
     }
 
+    /// The word most likely misheard (the first marked one), which a word typed on its own replaces.
+    private var flaggedWords: Range<Int>? {
+        Self.markedRanges(tokens: tokens, misheard: misheardWords, lowConfidence: lowConfidenceWords).first
+    }
+
+    private var flaggedText: String? {
+        flaggedWords.map { tokens[$0].joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) }
+    }
+
+    private var hint: String {
+        if let flaggedText {
+            return "Type the right word to replace “\(flaggedText)”, or “right word not heard word”, or tap a suggestion. Anything else is a note."
+        }
+        return "Misheard word? Write “right word not heard word”, or tap a suggestion. Anything else is a note."
+    }
+
     /// What the field means: an exact word replacement in the heard question, or a note.
     enum FieldIntent: Equatable {
         case replace(words: Range<Int>, with: String)
         case note(String)
     }
 
+    /// Words that make a short text a note, never a replacement ("too long", "more detail").
+    static let noteWords: Set<String> = ["too", "more", "less", "shorter", "longer", "wrong", "not", "no", "yes", "please",
+                                         "again", "better", "simpler", "example", "detail", "details", "answer", "question",
+                                         "it", "this", "that", "my", "i", "me", "use", "add", "remove", "fix"]
+
     /// "X not Y" / "X, not Y" (X is right), "X -> Y" / "X → Y" / "X => Y" (X was heard), "Y instead of X"
-    /// (Y is right). Only when the heard part is found, as whole words, in the heard question; otherwise
-    /// (or for anything else) the text is a note. No guessing.
-    static func intent(of input: String, heardQuestion: String) -> FieldIntent {
+    /// (Y is right). Only when the heard part is found, as whole words, in the heard question.
+    ///
+    /// 2026-12-21 (owner: typed "chatbox" and nothing changed; "chatbot not cellpot" worked): a word or
+    /// short term on its own (up to three words, no note words) replaces `flagged`, the word marked as
+    /// most likely misheard. Anything else is a note. No guessing.
+    static func intent(of input: String, heardQuestion: String, flagged: Range<Int>? = nil) -> FieldIntent {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         func clean(_ part: Substring) -> String {
             part.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’.,!?;:")))
@@ -262,6 +286,15 @@ struct FixAnswerSheet: View {
         else if let (meant, heard) = match(#"^(.+?)\s+instead\s+of\s+(.+)$"#) { pair = (heard, meant) }
         else if let (meant, heard) = match(#"^(.+?),?\s+not\s+(.+)$"#) { pair = (heard, meant) }
         let tokens = InterviewScreenModel.words(of: heardQuestion)
+        if pair == nil, let flagged, flagged.upperBound <= tokens.count {
+            let words = value.split(separator: " ").map { plain(String($0)) }
+            let heard = tokens[flagged].map(plain).joined(separator: " ")
+            let term = clean(Substring(value))
+            if (1...3).contains(words.count), !words.contains(where: noteWords.contains),
+               !term.isEmpty, term.count <= maxWordLength, term.lowercased() != heard {
+                return .replace(words: flagged, with: term)
+            }
+        }
         guard let pair, !pair.heard.isEmpty, !pair.meant.isEmpty,
               pair.heard.split(separator: " ").count <= 4, pair.meant.count <= maxWordLength,
               pair.heard.caseInsensitiveCompare(pair.meant) != .orderedSame,
@@ -273,7 +306,7 @@ struct FixAnswerSheet: View {
         let value = trimmed(text)
         guard !value.isEmpty else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        switch Self.intent(of: value, heardQuestion: heardQuestion) {
+        switch Self.intent(of: value, heardQuestion: heardQuestion, flagged: flaggedWords) {
         case .replace(let words, let meant): onFixWord(words, meant)
         case .note(let note): onFix(.fix(.wrongDetail, text: note))
         }
