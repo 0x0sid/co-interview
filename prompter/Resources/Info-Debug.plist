@@ -26,6 +26,8 @@
 	<string>$(COPILOT_DEV_BACKEND_HOST)</string>
 	<key>InfluToKey</key>
 	<string>$(INFLUTO_API_KEY)</string>
+	<key>CreatorDiscountPercent</key>
+	<string>$(CREATOR_DISCOUNT_PERCENT)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSRequiresIPhoneOS</key>

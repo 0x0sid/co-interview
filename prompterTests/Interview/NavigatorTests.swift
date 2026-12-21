@@ -810,3 +810,25 @@ struct VocabularyHintTests {
         #expect(recent.hasSuffix("line 199 with five words"))
     }
 }
+
+// MARK: - Creator discount (owner, 2026-12-21: 30% off with a creator's code)
+
+@MainActor
+struct CreatorDiscountTests {
+    @Test
+    func theDiscountComesFromTheBuildAndZeroMeansNone() {
+        #expect(CreatorReferral.resolveDiscount("30") == 30)
+        #expect(CreatorReferral.resolveDiscount(" 30 ") == 30)
+        #expect(CreatorReferral.resolveDiscount("0") == nil && CreatorReferral.resolveDiscount("") == nil)
+        #expect(CreatorReferral.resolveDiscount(nil) == nil && CreatorReferral.resolveDiscount("$(CREATOR_DISCOUNT_PERCENT)") == nil)
+        #expect(CreatorReferral.resolveDiscount("95") == nil, "never more than 90%")
+    }
+
+    @Test
+    func theOfferCodePageCarriesTheCreatorsCode() {
+        #expect(CreatorReferral.offerCodeURL(for: "sarah30")?.absoluteString
+                == "https://apps.apple.com/redeem?ctx=offercodes&id=6817500016&code=SARAH30")
+        #expect(CreatorReferral.offerCodeURL(for: "a&b=c d")?.absoluteString.hasSuffix("&code=ABCD") == true, "only letters and digits are sent")
+        #expect(CreatorReferral.offerCodeURL(for: "--") == nil)
+    }
+}

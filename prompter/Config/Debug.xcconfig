@@ -11,5 +11,9 @@ COPILOT_DEV_BACKEND_HOST =
 // started and the "Have a creator code?" field is not shown. Set it in the git-ignored
 // Local-Debug.xcconfig, never in source.
 INFLUTO_API_KEY =
+// Creator discount (owner, 2026-12-21): a creator's code also opens Apple's offer-code page with the
+// same code, for this percentage off. 0 = no discount button. The offer code itself is made in App
+// Store Connect (Subscriptions > Offer Codes) under the same name as the creator's InfluTo code.
+CREATOR_DISCOUNT_PERCENT = 30
 
 #include? "Local-Debug.xcconfig"

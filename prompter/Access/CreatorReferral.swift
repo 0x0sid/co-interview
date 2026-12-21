@@ -52,6 +52,27 @@ final class CreatorReferral {
         return key
     }
 
+    /// Neverblank's App Store id, for Apple's offer-code page.
+    static let appStoreID = "6817500016"
+
+    /// The creator discount, in percent, from the build (`CREATOR_DISCOUNT_PERCENT`); nil when 0, absent
+    /// or not a number from 1 to 90.
+    static var discountPercent: Int? { resolveDiscount(Bundle.main.object(forInfoDictionaryKey: "CreatorDiscountPercent") as? String) }
+
+    static func resolveDiscount(_ raw: String?) -> Int? {
+        guard let value = raw.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }), (1...90).contains(value) else { return nil }
+        return value
+    }
+
+    /// Apple's offer-code redemption page with the creator's code filled in (2026-12-21). The App Store
+    /// applies the discount and the subscription starts there; RevenueCat records it, and its webhook
+    /// credits the creator. Only letters and digits are sent.
+    static func offerCodeURL(for code: String) -> URL? {
+        let clean = code.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        guard !clean.isEmpty, clean.count <= 64 else { return nil }
+        return URL(string: "https://apps.apple.com/redeem?ctx=offercodes&id=\(appStoreID)&code=\(clean)")
+    }
+
     /// Whether creator referrals exist in this build at all (the field is shown only then).
     static var isConfigured: Bool { apiKey != nil }
 
@@ -148,6 +169,7 @@ struct CreatorCodeField: View {
     @State private var isApplying = false
     @State private var error: String?
     @FocusState private var isFocused: Bool
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         if CreatorReferral.isConfigured {
@@ -157,6 +179,24 @@ struct CreatorCodeField: View {
                         .font(Typography.body(13, weight: .medium))
                         .foregroundStyle(Theme.Color.action)
                         .accessibilityIdentifier("creator-code-applied")
+                    // The creator discount (2026-12-21): Apple's own offer-code page, code filled in.
+                    if let percent = CreatorReferral.discountPercent, let url = CreatorReferral.offerCodeURL(for: applied) {
+                        Button {
+                            openURL(url)
+                        } label: {
+                            Label("Get \(percent)% off with \(applied)", systemImage: "tag.fill")
+                                .font(Typography.body(15, weight: .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(Theme.Color.paper)
+                                .background(Theme.Color.action, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("creator-discount")
+                        Text("Opens the App Store to apply your code. You can cancel anytime in Settings.")
+                            .font(Typography.body(12))
+                            .foregroundStyle(Theme.Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 } else if isOpen {
                     HStack(spacing: 8) {
                         TextField("Creator code", text: $code)
