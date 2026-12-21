@@ -11,6 +11,7 @@
 // Run:  node --no-warnings test/navigator-test.mjs
 
 import { createServer } from "node:http";
+import { composeAnswerSystem, TOPIC_RULE } from "../sessions.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -392,6 +393,28 @@ console.log("Fix answer, Steer, Ask Next, search: request rules");
     const phone = "Uh, what's the difference between POS and POC and, um, in Java, where is the price system saved?";
     check("misheard words (price system transcript): still found after the filler rule",
       finalizeMisheard([{ heard: "price system", maybe: ["file system"] }, { heard: "um,", maybe: ["in"] }], phone).map((w) => w.heard).join() === "price system");
+  }
+  {
+    // 2026-12-21, from the phone: a sales call about AI agents got Java answers and "servlet" suggestions.
+    const heard = "All right, how are you today? I'm good. Could you tell me what's different between an agent and a cellpot?";
+    const sales = composeAnswerSystem("RULES", "sales-call");
+    check("answer prompt (sales call): the seller's guide follows the rules, with the topic rule",
+      sales.startsWith("RULES") && /SESSION: a sales call/.test(sales) && /never answer as a candidate/.test(sales) && /Never take the conversation's topic/.test(sales));
+    check("answer prompt (meeting): outcome first, adapted to manager, peers and reports",
+      /outcome and status/.test(composeAnswerSystem("R", "meeting")) && /To peers/.test(composeAnswerSystem("R", "meeting")) && /To the user's reports/.test(composeAnswerSystem("R", "meeting")));
+    check("answer prompt (interview): STAR for behavioural questions", /STAR/.test(composeAnswerSystem("R", "interview")));
+    check("answer prompt (older app, no kind): the rules plus the topic rule only, no guide",
+      composeAnswerSystem("R", undefined) === `R\n\n${TOPIC_RULE}` && composeAnswerSystem("R", "podcast") === `R\n\n${TOPIC_RULE}`);
+    const input = alternativesInput({ question: heard, transcript: heard, context: "", session_kind: "sales-call" });
+    const prompt = buildAlternativesMessages(input)[0].content;
+    check("Did they ask…? (cellpot transcript): knows it is a sales call, takes no topic from examples, offers business terms",
+      input.sessionKind === "sales-call" && /The conversation is a sales call/.test(prompt) && /Never take the conversation's topic/.test(prompt)
+        && /cellpot\\" means \\"an agent and a chatbot/.test(JSON.stringify(prompt)) && /never a programming term/.test(prompt));
+    check("Did they ask…? (older app): no kind, the kind is judged from the transcript",
+      alternativesInput({ question: heard }).sessionKind === null && /judge its kind from the transcript/.test(buildAlternativesMessages(alternativesInput({ question: heard }))[0].content));
+    const repair = buildRepairMessages({ ...repairInput({ question: heard, transcript: heard, context: "", session_kind: "sales-call", suspects: ["cellpot"] }), matched: matchRepairs(heard, "") })[0].content;
+    check("repair (cellpot transcript): a sales call, the topic rule, and a chatbot example beside the Java one",
+      /a sales call/.test(repair) && /Never take the conversation's topic/.test(repair) && /chatbot/.test(repair));
   }
   check("steer: where it's going and shorter use the server's instructions",
     applySteer({ ...page, steer: { direction: "where_going" } }).requestedAction === STEER_DIRECTIONS.where_going

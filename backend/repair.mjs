@@ -14,6 +14,8 @@
 //
 // Fix only likely mishearings. Never change what the question asks.
 
+import { TOPIC_RULE } from "./sessions.mjs";
+
 export const REPAIR_VERSION = "repair-2026-12-11.1";
 
 const STOPWORDS = new Set((
@@ -274,13 +276,14 @@ export function buildRepairMessages({ question, transcript, context, sessionKind
     : "(none)";
   const system = [
     `You correct speech-recognition errors in the last question asked in ${SESSION_KINDS[sessionKind] ?? "a conversation"}.`,
+    TOPIC_RULE,
     "Fix only words that were likely misheard: names, products, technologies and phrases that sound like something in the CONTEXT or TRANSCRIPT.",
     "Never change what the question asks. Never add facts, names or numbers that are not in the CONTEXT or TRANSCRIPT.",
     "If nothing looks misheard, return the question exactly as heard with changed=false.",
     "If you suspect a mishearing but cannot tell what was meant, keep the heard words and set unsure=true.",
     "SUSPECT WORDS are words the speech recogniser itself was unsure of. Replace one only when it is implausible in this",
     "conversation's topic, with the term it most likely was (in a Java interview \"where is the price system saved?\" is",
-    "\"where is the file system saved?\"). A suspect word that makes sense stays. Change nothing else in the question.",
+    "\"where is the file system saved?\"; in a sales call about AI products \"an agent or a cellpot\" is \"an agent or a chatbot\"). A suspect word that makes sense stays. Change nothing else in the question.",
     "Return only the repaired question, in the language it was asked.",
   ].join("\n");
   const user = [

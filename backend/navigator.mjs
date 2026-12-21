@@ -17,6 +17,8 @@
 //   "based on" quote not found in the transcript is dropped, and so is its question.
 // - **Web search** is an interface only in this release (docs/WEB_SEARCH.md).
 
+import { SESSION_NAMES, TOPIC_RULE, sessionKindOf } from "./sessions.mjs";
+
 export const NAVIGATOR_VERSION = "navigator-2026-12-11.1";
 
 export const MAX_TRANSCRIPT_CHARS = 12_000;
@@ -294,16 +296,22 @@ export function alternativesInput(body) {
   if (question.length > MAX_QUESTION_CHARS) fail(413, `question is longer than ${MAX_QUESTION_CHARS} characters`);
   if (transcript.length > MAX_TRANSCRIPT_CHARS) fail(413, `transcript is longer than ${MAX_TRANSCRIPT_CHARS} characters`);
   if (context.length > MAX_CONTEXT_CHARS) fail(413, `context is longer than ${MAX_CONTEXT_CHARS} characters`);
-  return { question, transcript, context };
+  // The session kind (2026-12-21): null when an older app sends none.
+  return { question, transcript, context, sessionKind: sessionKindOf(body?.session_kind) };
 }
 
-export function buildAlternativesMessages({ question, transcript, context }) {
+export function buildAlternativesMessages({ question, transcript, context, sessionKind = null }) {
   const system = [
+    `The conversation is ${SESSION_NAMES[sessionKind] ?? "a live conversation (judge its kind from the transcript)"}.`,
+    TOPIC_RULE,
     "A live speech-to-text transcript was turned into the QUESTION below, and the user says it is the wrong question.",
     "List up to 3 other questions the speaker most likely meant, best first, from what was actually said in the TRANSCRIPT:",
     "a question asked earlier or later, two fragments that belong together, or a self-correction (\"I mean, in Italian\").",
     "Speech recognition mishears technical words as everyday ones, so correct them from the topic of the conversation:",
-    "in a Java interview \"what's the mother of an abstract class?\" means \"What are the methods of an abstract class?\".",
+    "in a Java interview \"what's the mother of an abstract class?\" means \"What are the methods of an abstract class?\";",
+    "in a sales call about AI products \"an agent and a cellpot\" means \"an agent and a chatbot\".",
+    "Candidates and suggestions must fit THIS conversation's topic and kind: in a sales call, business and product terms;",
+    "never a programming term unless the conversation is plainly about programming.",
     "Each candidate must make sense as a question in this conversation, written with the words that were really meant —",
     "never copy a line that makes no sense as it was transcribed. One short, complete question each, in the transcript's language, at most 20 words.",
     "Every candidate must read as a sensible question a person would really ask. Never list the transcribed words as if they were",
@@ -312,7 +320,7 @@ export function buildAlternativesMessages({ question, transcript, context }) {
     "Each candidate is a different question, never two wordings of the same one. Fewer than 3 is fine.",
     "Also list in \"misheard\" up to 3 content words or short phrases of the QUESTION, exactly as written there, that were likely",
     "misheard because they do not fit the conversation's topic, the least plausible first, each with up to 3 things it most likely",
-    "was (\"price system\" → \"file system\", \"making\" → \"for loop\"). Never list fillers or small words (uh, um, a, the, of).",
+    "was (\"price system\" → \"file system\", \"cellpot\" → \"chatbot\"). Never list fillers or small words (uh, um, a, the, of).",
     "Leave \"misheard\" empty when every word fits.",
   ].join("\n");
   const user = `QUESTION (as heard): ${question || "(none)"}\n\nTRANSCRIPT (recent, oldest first):\n${transcript}\n\nCONTEXT (the user's notes, for spellings only):\n${context.slice(0, 4000) || "(none)"}`;
